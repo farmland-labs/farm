@@ -112,6 +112,28 @@ directory.
   standard input. A step that asks for a password fails instead of
   hanging.
 
+### Stopping a build stops everything it started
+
+- **Each step runs in its own process group.** When `farm` receives
+  `Ctrl-C`, `SIGTERM` or `SIGHUP` during a build, it passes the signal
+  on to the running step and everything that step started, waits
+  **3 seconds**, then kills them. A second signal kills them at once.
+- **A stopped build is recorded as stopped.** The run is marked
+  `cancelled` (see `farm log`), no further steps start, and `farm` exits
+  with 128 + the signal number (130 for `Ctrl-C`, 143 for `SIGTERM`).
+- **Nothing a step leaves behind keeps running.** When a step ends, any
+  process it started in the background (`server &`) is stopped too, so
+  it cannot keep running unnoticed or hold up the build.
+- **A closed output pipe does not break the build.** If the program
+  reading `farm`'s output goes away (`farm run … | head`), the build
+  still finishes and is recorded.
+- **Your terminal is restored.** If `farm` crashes during an interactive
+  step, it switches your terminal back to normal mode and stops the
+  step first.
+
+On Windows, steps are not yet grouped: stopping `farm` stops the step's
+shell, but processes it started may keep running.
+
 ### The cache never restores files
 
 `farm`s cache decides whether a goal can be skipped; it never downloads,
@@ -129,6 +151,11 @@ warning and continues with an empty cache.
 - **Steps inherit your environment.** Apart from `FARM_BUDDY_*`, every
   variable you have set reaches every step. The manifest protects what
   `farm` records, not what a step does with a variable.
+- **Processes that detach themselves are not stopped.** A program that
+  starts a new session or daemonizes on purpose (`setsid`, most system
+  services) leaves the step's process group, and `farm` does not track
+  it. If `farm` itself is killed with `SIGKILL`, it cannot stop the
+  running step either.
 - **Your `Farmfile` decides what a build prints.** If a step prints a
   secret, it ends up in the build log. Its your log not `farm`s.
 

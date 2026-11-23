@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader};
 use std::borrow::Cow;
 use std::thread;
 use std::sync::mpsc;
+use std::time::Duration;
 use crate::vendor::log::debug;
 
 use anyhow::Result;
@@ -65,6 +66,32 @@ fn stream_lines(mut reader: impl BufRead, stream: &str, mut emit: impl FnMut(Str
   }
 }
 
+/// Write one line to farm's stdout. A closed stdout (the reader of a pipe
+/// went away, EPIPE) must not abort the build, so errors are ignored.
+fn out_line(line: &str) {
+  crate::outln!("{}", line);
+}
+
+/// [`out_line`] for stderr.
+fn err_line(line: &str) {
+  crate::errln!("{}", line);
+}
+
+/// Join the output threads, but give up after `limit`. Leftovers in the
+/// operation's process group are already killed; only a process that left
+/// the group (a daemon) can keep the pipe open, and farm must not wait for
+/// it forever. Returns `false` when it gave up.
+fn join_within(handles: Vec<thread::JoinHandle<()>>, limit: Duration) -> bool {
+  let (tx, rx) = mpsc::channel();
+  thread::spawn(move || {
+    for handle in handles {
+      let _ = handle.join();
+    }
+    let _ = tx.send(());
+  });
+  rx.recv_timeout(limit).is_ok()
+}
+
 #[derive(Debug, Clone)]
 pub struct CommandResult {
     pub success: bool,
@@ -113,6 +140,10 @@ impl<'i> WrappedCommand<'i> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
       
+      // Own process group: farm forwards signals to it and kills leftovers
+      // when the operation ends (see `lifecycle`).
+      crate::lifecycle::configure(&mut cmd);
+
       // If running in a terminal, tell child processes to enable color output
       if is_terminal {
         cmd.env("FORCE_COLOR", "1")        // Generic
@@ -127,7 +158,7 @@ impl<'i> WrappedCommand<'i> {
         Err(e) => {
           let msg = format!("failed to start command {:?}: {}", self.parts, e);
           if !ctx.silent {
-            eprintln!("❌ {}", msg);
+            crate::errln!("❌ {}", msg);
           }
           if let Some(ref l) = ctx.log {
             l.stderr_line(&format!("[farm] {}", msg));
@@ -142,6 +173,7 @@ impl<'i> WrappedCommand<'i> {
       };
 
       debug!(ppid = std::process::id(), pid = ?child.id(), cmd = ?self.parts, "spawn");
+      let _group = crate::lifecycle::OpGroup::register(child.id());
 
       // Optional sink that streams each output line into the build log file
       // as it arrives (line-by-line, flushed). Cloned into the reader threads.
@@ -162,7 +194,7 @@ impl<'i> WrappedCommand<'i> {
               // a parent process may capture) is never delayed by the
               // per-line log flush below.
               if !silent {
-                println!("{}", line);
+                out_line(&line);
               }
               if let Some(ref l) = log {
                 l.stdout_line(&line);
@@ -179,7 +211,7 @@ impl<'i> WrappedCommand<'i> {
             let reader = BufReader::new(stderr_handle);
             stream_lines(reader, "stderr", |line| {
               if !silent {
-                eprintln!("{}", line);
+                err_line(&line);
               }
               if let Some(ref l) = log {
                 l.stderr_line(&line);
@@ -189,9 +221,6 @@ impl<'i> WrappedCommand<'i> {
           handles.push(handle);
         }
 
-        for handle in handles {
-          let _ = handle.join();
-        }
       } else {
         // Merge mode (default): use a channel to serialize output in arrival order.
         let (tx, rx) = mpsc::channel::<String>();
@@ -225,7 +254,7 @@ impl<'i> WrappedCommand<'i> {
         let receiver_handle = thread::spawn(move || {
           for line in rx {
             if !silent {
-              println!("{}", line);
+              out_line(&line);
             }
             if let Some(ref l) = log_recv {
               l.stdout_line(&line);
@@ -233,15 +262,25 @@ impl<'i> WrappedCommand<'i> {
           }
         });
 
-        // Wait for reader threads to complete (this closes the channel)
-        for handle in handles {
-          let _ = handle.join();
-        }
-        // Then wait for receiver to finish
-        let _ = receiver_handle.join();
+        // Readers first (they close the channel), then the receiver; joined
+        // after the operation exits, below.
+        handles.push(receiver_handle);
       }
 
-      let status = match child.wait() {
+      // Wait for the operation, kill what it left in its group, reap it.
+      // Then collect the rest of its output.
+      let waited = crate::lifecycle::wait_op(&mut child);
+      if !join_within(handles, crate::lifecycle::DRAIN_GRACE) {
+        let msg = "[farm] warning: a process started by this operation still holds its output open; continuing without it";
+        if !ctx.silent {
+          err_line(msg);
+        }
+        if let Some(ref l) = ctx.log {
+          l.stderr_line(msg);
+        }
+      }
+
+      let status = match waited {
         Ok(status) => status,
         Err(e) => {
           return Ok(CommandResult {
@@ -314,7 +353,7 @@ impl<'i> WrappedCommand<'i> {
       Err(e) => {
         let msg = format!("failed to start command {:?}: {}", self.parts, e);
         if !ctx.silent {
-          eprintln!("❌ {}", msg);
+          crate::errln!("❌ {}", msg);
         }
         if let Some(ref l) = ctx.log {
           l.stderr_line(&format!("[farm] {}", msg));
@@ -327,7 +366,14 @@ impl<'i> WrappedCommand<'i> {
     // thread needs for `wait()`.
     let killer = child.clone_killer();
     let child_pid = child.process_id();
-    // Drop our slave handle so the master reads EOF once the child (now the
+    // portable-pty makes the child a session (and process group) leader.
+    // Register it for signal forwarding, and kill its leftovers once it
+    // exits so they cannot hold the PTY open and stall the relay.
+    let _group = child_pid.map(crate::lifecycle::OpGroup::register);
+    if let Some(pid) = child_pid {
+      crate::lifecycle::kill_leftovers_on_exit(pid);
+    }
+// Drop our slave handle so the master reads EOF once the child (now the
     // only slave holder) exits.
     drop(pair.slave);
 
@@ -345,8 +391,8 @@ impl<'i> WrappedCommand<'i> {
     // Defensive safety net: restore the terminal if farm itself is signalled
     // (e.g. SIGTERM/SIGHUP from another shell, or SIGINT in the rare case raw
     // mode failed to engage). Installed once for the process. See ADR-081.
-    #[cfg(unix)]
-    install_terminal_restore_handler();
+    // `lifecycle` also forwards the signal to the task's process group.
+    crate::lifecycle::install();
 
     // Put our own terminal into raw mode so keystrokes pass to the child
     // char-by-char. Scoped to the relay only — restored on every exit path by
@@ -540,9 +586,16 @@ fn spawn_stdin_forwarder(
   use std::sync::atomic::AtomicBool;
 
   // SIGWINCH sets a flag; the loop resizes the PTY so the child's TIOCGWINSZ
-  // stays correct (TUIs redraw on resize).
-  let winch = Arc::new(AtomicBool::new(false));
-  let _ = signal_hook::flag::register(signal_hook::consts::SIGWINCH, winch.clone());
+  // stays correct (TUIs redraw on resize). Registered once per process and
+  // shared by every interactive operation.
+  static WINCH: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+  let winch = WINCH
+    .get_or_init(|| {
+      let flag = Arc::new(AtomicBool::new(false));
+      let _ = signal_hook::flag::register(signal_hook::consts::SIGWINCH, flag.clone());
+      flag
+    })
+    .clone();
 
   thread::spawn(move || {
     let fd = std::io::stdin().as_raw_fd();
@@ -615,29 +668,6 @@ fn spawn_stdin_forwarder(
       }
     }
   })
-}
-
-/// Restore the terminal if farm itself is signalled while a PTY relay holds it
-/// in raw mode — SIGTERM/SIGHUP from another shell, or SIGINT in the rare case
-/// raw mode failed to engage (otherwise `^C` never reaches farm as a signal).
-/// Installed once for the process. signal-hook delivers on a dedicated thread
-/// in normal context, so touching crossterm and exiting here is safe.
-#[cfg(unix)]
-fn install_terminal_restore_handler() {
-  use std::sync::Once;
-  static ONCE: Once = Once::new();
-  ONCE.call_once(|| {
-    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-    if let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGINT, SIGTERM, SIGHUP]) {
-      thread::spawn(move || {
-        if let Some(sig) = signals.forever().next() {
-          let _ = crossterm::terminal::disable_raw_mode();
-          // Conventional shell exit code for death by signal.
-          std::process::exit(128 + sig);
-        }
-      });
-    }
-  });
 }
 
 impl<'i> std::fmt::Debug for WrappedCommand<'i> {

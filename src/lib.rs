@@ -51,6 +51,8 @@ This directory is safe to delete - it will be recreated as needed.
     let _ = private_fs::write_private(&notice_path, content);
 }
 pub mod cmd;
+pub mod lifecycle;
+pub mod console;
 pub mod env;
 pub mod env_capture;
 pub mod dotenv;

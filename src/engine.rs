@@ -77,6 +77,9 @@ pub struct TaskResult {
 #[derive(Debug)]
 pub struct ExecutionResult {
     pub success: bool,
+    /// Signal that stopped the run (SIGINT, SIGTERM, SIGHUP), if any. A
+    /// cancelled run is never successful.
+    pub cancelled: Option<i32>,
     pub executed_stages: Vec<StageResult>,
     pub total_duration_ms: u64,
 }
@@ -108,6 +111,9 @@ impl Executor {
     #[allow(clippy::too_many_arguments)]
     pub fn execute_plan(&self, plan: &Plan, goal: &str, variant: &str, silent: bool, log_output: &str, skip_deps: bool, split_streams: bool, no_cache: bool, interactive: bool, build_id: Option<&str>) -> Result<ExecutionResult, String> {
         let start_time = SystemTime::now();
+        // From here on SIGINT/SIGTERM/SIGHUP stop the running operation and
+        // the run ends as `cancelled` instead of killing farm outright.
+        let _run_scope = crate::lifecycle::RunScope::enter();
         
         // Parse log mode
         let log_mode = LogMode::from_str(log_output)?;
@@ -220,6 +226,10 @@ impl Executor {
         let mut overall_success = true;
 
         for stage in execution_order {
+            if crate::lifecycle::cancelled().is_some() {
+                overall_success = false;
+                break;
+            }
             let stage_result = self.execute_stage(&stage, &mut exec_ctx)?;
             
             if !stage_result.success {
@@ -239,8 +249,15 @@ impl Executor {
             .map_err(|e| format!("Failed to calculate duration: {}", e))?
             .as_millis() as u64;
 
+        let cancelled = crate::lifecycle::cancelled();
+        if let Some(sig) = cancelled {
+            overall_success = false;
+            error!(signal = crate::lifecycle::signal_name(sig), "Run cancelled");
+        }
+
         let result = ExecutionResult {
             success: overall_success,
+            cancelled,
             executed_stages,
             total_duration_ms: total_duration,
         };
@@ -432,7 +449,7 @@ impl Executor {
                         match hash_file_patterns(&exec_ctx.workspace, &stage.outputs, &stage.label) {
                             Ok(Some(current_hash)) if current_hash == *content_hash => {
                                 // Cache hit - outputs verified!
-                                println!("⚡ Cache hit for operation: {} (key: {})", stage.label, target_key.short());
+                                crate::outln!("⚡ Cache hit for operation: {} (key: {})", stage.label, target_key.short());
                                 info_icon!("⚡", stage = %stage.label, key = %target_key.short(), "Cache hit - outputs verified");
                                 
                                 let stage_duration = stage_start.elapsed()
@@ -488,7 +505,7 @@ impl Executor {
         };
         
         // Output to stdout immediately when stage begins
-        println!("▶️  Starting stage: {} (variant: {})\n", stage.label, exec_ctx.variant);
+        crate::outln!("▶️  Starting stage: {} (variant: {})\n", stage.label, exec_ctx.variant);
         
         info!(stage = %stage.label, variant = %exec_ctx.variant, "Executing stage");
         
@@ -533,6 +550,13 @@ impl Executor {
             }
             
             task_results.push(task_result);
+
+            // A cancelled stage is never successful (and never cached), even
+            // if its task ignored the signal and exited 0.
+            if crate::lifecycle::cancelled().is_some() {
+                stage_success = false;
+                break;
+            }
         }
 
         let stage_duration = stage_start.elapsed()
@@ -562,7 +586,7 @@ impl Executor {
         };
 
         if stage_success {
-            println!("\n✔️   Operation '{}' completed successfully in {}ms\n", stage.label, stage_duration);
+            crate::outln!("\n✔️   Operation '{}' completed successfully in {}ms\n", stage.label, stage_duration);
             info!(stage = %stage.label, duration_ms = stage_duration, "Operation completed successfully");
             
             // Store cache entry on success if we computed a target key (requires outputs declared)
@@ -592,7 +616,7 @@ impl Executor {
                 }
             }
         } else {
-            println!("\n❌  Operation '{}' failed after {}ms\n", stage.label, stage_duration);
+            crate::outln!("\n❌  Operation '{}' failed after {}ms\n", stage.label, stage_duration);
             error!(stage = %stage.label, duration_ms = stage_duration, "Operation failed");
         }
 

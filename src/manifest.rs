@@ -33,7 +33,7 @@ pub enum VcsRef {
 /// Lifecycle state of a run.
 ///
 /// The manifest is written twice: a stub at run start carrying `Running`, and
-/// the full manifest at completion carrying `Ok` or `Fail`. Without the stub a
+/// the full manifest at completion carrying `Ok`, `Fail` or `Cancelled`.Without the stub a
 /// crashed run and a currently-executing run are indistinguishable — both are
 /// just a run directory with no manifest — which retention and `farm log` both
 /// need to tell apart. See ADR 0001.
@@ -46,6 +46,8 @@ pub enum RunStatus {
     Ok,
     /// The run completed with a failure.
     Fail,
+    /// The run was stopped by a signal (SIGINT, SIGTERM, SIGHUP).
+    Cancelled,
 }
 
 /// Replay manifest capturing complete build execution state.
@@ -236,7 +238,9 @@ impl ReplayManifest {
             success: result.success,
             duration_ms: result.total_duration_ms,
             created_at,
-            status: Some(if result.success {
+            status: Some(if result.cancelled.is_some() {
+                RunStatus::Cancelled
+            } else if result.success {
                 RunStatus::Ok
             } else {
                 RunStatus::Fail

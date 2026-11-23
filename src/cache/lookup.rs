@@ -192,7 +192,7 @@ impl CacheLookup {
                 &entry.content_hash[..12],
                 &computed_hash[..12]
             );
-            eprintln!(
+            crate::errln!(
                 "⚠️  Cache verification failed for {}: {}",
                 target_key.short(),
                 reason

@@ -139,6 +139,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     report_dotenv(&dotenv_report);
 
+    // `farm run` must survive a closed stdout (it still has to clean up and
+    // write its manifest) and uses `farm::outln!`; every other command just
+    // exits when its reader goes away.
+    let is_build_run = match &args.command {
+        Some(Commands::Run { analyze, track_workspace, track_paths, .. }) => {
+            !(*analyze || *track_workspace || !track_paths.is_empty())
+        }
+        _ => false,
+    };
+    if !is_build_run {
+        farm::console::default_sigpipe();
+    }
+
     match args.command {
         Some(Commands::Run { target, farmfile, variant, farm_dir, build_id, silent, log_output, only, split_streams, no_cache, analyze, track_workspace, track_paths, track_excludes, keep_snapshots, non_interactive }) => {
             // For subcommands, we can't easily detect if arg was explicitly set via clap

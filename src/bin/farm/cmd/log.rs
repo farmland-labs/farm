@@ -177,6 +177,7 @@ fn run_line(run: &RunEntry) -> String {
         RunStatus::Ok => ("✓".green(), "ok".green()),
         RunStatus::Fail => ("✗".red(), "fail".red()),
         RunStatus::Running => ("•".yellow(), "running".yellow()),
+        RunStatus::Cancelled => ("⊘".yellow(), "cancelled".yellow()),
     };
     let mode = if run.interactive() { "tty" } else { "" };
     let short = run.short_id();
@@ -215,6 +216,7 @@ pub(crate) fn status_word(run: &RunEntry) -> &'static str {
         RunStatus::Ok => "ok",
         RunStatus::Fail => "fail",
         RunStatus::Running => "running",
+        RunStatus::Cancelled => "cancelled",
     }
 }
 

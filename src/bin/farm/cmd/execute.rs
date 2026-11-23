@@ -16,7 +16,7 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
         Ok(plan) => plan,
         Err(e) => {
             // Display our rich error message with line numbers and context
-            eprintln!("{}", e);
+            farm::errln!("{}", e);
             std::process::exit(1);
         }
     };
@@ -59,13 +59,13 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
         None => {
             // No target specified - this is an identity/no-op operation
             info!("No target specified, performing identity operation");
-            println!("✅ Farm operation completed successfully!");
-            println!("   Farmfile: {}", args.farmfile.display());
-            println!("   Target: (none)  Variant: {}  Duration: 0ms", variant);
-            println!("   Farmfile validated successfully with {} operations available", plan.stages.len());
-            println!("   Available operations:");
+            farm::outln!("✅ Farm operation completed successfully!");
+            farm::outln!("   Farmfile: {}", args.farmfile.display());
+            farm::outln!("   Target: (none)  Variant: {}  Duration: 0ms", variant);
+            farm::outln!("   Farmfile validated successfully with {} operations available", plan.stages.len());
+            farm::outln!("   Available operations:");
             for stage in &plan.stages {
-                println!("     - {}", stage.label);
+                farm::outln!("     - {}", stage.label);
             }
             return Ok(());
         }
@@ -87,7 +87,7 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
     
     // Validate log_output argument
     if !["file", "file-split", "stdout", "none"].contains(&args.log_output.as_str()) {
-        eprintln!("❌ Invalid --log-output value: '{}'. Must be 'file', 'file-split', 'stdout', or 'none'", args.log_output);
+        farm::errln!("❌ Invalid --log-output value: '{}'. Must be 'file', 'file-split', 'stdout', or 'none'", args.log_output);
         std::process::exit(1);
     }
     
@@ -103,18 +103,23 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
     // A PTY exposes a single merged stream, so per-stream splitting is
     // impossible in interactive mode. Fail loudly rather than silently ignore.
     if interactive && args.split_streams {
-        eprintln!("❌ --split-streams cannot be combined with interactive execution (a PTY merges stdout and stderr).");
-        eprintln!("   Pass --non-interactive to keep streams split.");
+        farm::errln!("❌ --split-streams cannot be combined with interactive execution (a PTY merges stdout and stderr).");
+        farm::errln!("   Pass --non-interactive to keep streams split.");
         std::process::exit(1);
     }
 
     // Execute the plan (skip_deps=true when --only/-1 is specified)
     match executor.execute_plan(&plan, &target, &variant, args.silent, &args.log_output, args.only, args.split_streams, args.no_cache, interactive, args.build_id.as_deref()) {
         Ok(result) => {
+            if let Some(sig) = result.cancelled {
+                farm::errln!("⊘ Farm operation cancelled ({})", farm::lifecycle::signal_name(sig));
+                farm::errln!("   Duration: {}ms", result.total_duration_ms);
+                std::process::exit(farm::lifecycle::exit_code(sig));
+            }
             if result.success {
-                println!("✅ Farm operation completed successfully!");
-                println!("   Farmfile: {}  Target: {}  Variant: {}", args.farmfile.display(), target, variant);
-                println!("   Executed operations in {}ms", result.total_duration_ms);
+                farm::outln!("✅ Farm operation completed successfully!");
+                farm::outln!("   Farmfile: {}  Target: {}  Variant: {}", args.farmfile.display(), target, variant);
+                farm::outln!("   Executed operations in {}ms", result.total_duration_ms);
                 for stage_result in &result.executed_stages {
                     let key_info = stage_result.cache_key.as_ref()
                         .map(|k| {
@@ -132,7 +137,7 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
                     } else {
                         "✗"
                     };
-                    println!("    - {} ({}): {} {}ms{}", 
+                    farm::outln!("    - {} ({}): {} {}ms{}", 
                              stage_result.stage_label,
                              stage_result.variant,
                              status,
@@ -140,14 +145,14 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
                              key_info);
                 }
             } else {
-                eprintln!("❌ Farm operation failed");
-                eprintln!("   Farmfile: {}", args.farmfile.display());
-                eprintln!("   Duration: {}ms", result.total_duration_ms);
+                farm::errln!("❌ Farm operation failed");
+                farm::errln!("   Farmfile: {}", args.farmfile.display());
+                farm::errln!("   Duration: {}ms", result.total_duration_ms);
                 std::process::exit(1);
             }
         }
         Err(e) => {
-            eprintln!("❌ Farm operation failed: {}", e);
+            farm::errln!("❌ Farm operation failed: {}", e);
             std::process::exit(1);
         }
     }
