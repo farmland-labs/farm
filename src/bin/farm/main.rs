@@ -69,18 +69,32 @@ fn print_version_banner() {
 /// Load .env file from the current workspace directory if it exists
 /// Note: By default, dotenv does NOT override existing environment variables
 /// Precedence: shell env > .env file
-fn load_dotenv() {
-    // Try to load from current directory
-    match dotenvy::from_filename(".env") {
-        Ok(path) => {
-            info!("Loaded environment variables from: {}", path.display());
-        }
-        Err(_) => {
-            // .env file doesn't exist or couldn't be read - this is fine
-        }
+///
+/// Only `<cwd>/.env` is read, never a parent directory's (see
+/// [`farm::dotenv`]). The result is reported by [`report_dotenv`] once
+/// logging is up.
+fn load_dotenv() -> farm::dotenv::DotenvReport {
+    match std::env::current_dir() {
+        Ok(cwd) => farm::dotenv::load(&cwd),
+        Err(_) => farm::dotenv::DotenvReport::default(),
     }
 }
 
+/// Report what [`load_dotenv`] did.
+fn report_dotenv(report: &farm::dotenv::DotenvReport) {
+    if let Some(path) = &report.path {
+        info!(loaded = report.loaded, "Loaded environment variables from: {}", path.display());
+    }
+    if !report.denied.is_empty() {
+        eprintln!(
+            "Warning: ignored variables in .env that it may not set: {}",
+            report.denied.join(", ")
+        );
+    }
+    if let Some(e) = &report.error {
+        eprintln!("Warning: failed to read .env: {}", e);
+    }
+}
 
 fn main() {
     // Shell completion requests (`FARM_COMPLETE=<shell> farm ...`) are answered
@@ -94,8 +108,12 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // 0. Drop farm-buddy's credentials before anything can read or record
+    //    them (operations inherit this process's environment).
+    farm::env_capture::scrub_buddy_env();
+
     // 1. Load .env file (allows RUST_LOG and other env vars)
-    load_dotenv();
+    let dotenv_report = load_dotenv();
     
     // 2. Parse CLI arguments
     let args = Args::parse();
@@ -119,6 +137,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Non-interactive (CI/piped) - show info logs
         farm::vendor::log::init_with_default("farm=info,warn");
     }
+    report_dotenv(&dotenv_report);
 
     match args.command {
         Some(Commands::Run { target, farmfile, variant, farm_dir, build_id, silent, log_output, only, split_streams, no_cache, analyze, track_workspace, track_paths, track_excludes, keep_snapshots, non_interactive }) => {

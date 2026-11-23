@@ -242,21 +242,9 @@ impl Executor {
         }
         
         // Generate replay manifest
-        // Capture build-relevant environment variables
-        let build_env: HashMap<String, String> = std::env::vars()
-            .filter(|(k, _)| {
-                // Include variables relevant to builds
-                k.starts_with("FARM_") || 
-                k.starts_with("RUST_") ||
-                k.starts_with("CARGO_") ||
-                k.starts_with("CC") ||
-                k.starts_with("CXX") ||
-                k.starts_with("LD") ||
-                k == "PATH" ||
-                k == "HOME" ||
-                k == "USER"
-            })
-            .collect();
+        // Capture build-relevant environment variables (names + value
+        // digests only; credentials are never recorded)
+        let build_env = crate::env_capture::capture_process_env();
         
         let manifest = ReplayManifest::from_execution(
             &effective_build_id,
@@ -281,7 +269,7 @@ impl Executor {
             "variant": variant,
         });
         let work_path = exec_ctx.target_dir.join("work.json");
-        if let Err(e) = std::fs::write(&work_path, serde_json::to_string_pretty(&work_json).unwrap_or_default()) {
+        if let Err(e) = crate::private_fs::write_private(&work_path, serde_json::to_string_pretty(&work_json).unwrap_or_default()) {
             error!(error = %e, "Failed to write work.json");
         }
 
@@ -365,14 +353,19 @@ impl Executor {
             
             // Execute env_command and add as Explicit values
             for (key, command) in &config.env_command {
-                match std::process::Command::new("sh")
+                // Absolute path on Unix, like operations use, so a `sh` earlier
+                // in PATH can't intercept it.
+                // TODO: Windows has no `sh`; run env_command via `cmd /C`.
+                let shell = if cfg!(unix) { "/bin/sh" } else { "sh" };
+                match std::process::Command::new(shell)
                     .arg("-c")
                     .arg(command)
                     .output()
                 {
                     Ok(output) if output.status.success() => {
                         let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                        debug!(key = %key, command = %command, value = %value, "env_command executed");
+                        // The value is not logged: it may be a credential.
+                        debug!(key = %key, command = %command, "env_command executed");
                         merged.insert(key.clone(), EnvValue::Explicit(value));
                     }
                     Ok(output) => {

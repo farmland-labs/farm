@@ -34,7 +34,7 @@
 //! `*_stderr.log`); each file is single-stream, so no per-line framing is
 //! used — the same header/footer wrap the streamed lines.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -254,11 +254,7 @@ impl BuildLogger {
 
     /// Create a log file with truncation
     fn create_log_file(path: &Path) -> Result<SharedWriter, String> {
-        let file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(path)
+        let file = crate::private_fs::create_private(path)
             .map_err(|e| format!("Failed to create log file {}: {}", path.display(), e))?;
         Ok(Arc::new(Mutex::new(BufWriter::new(file))))
     }

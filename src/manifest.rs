@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+//! SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Replay Manifest System
 //!
@@ -70,7 +70,9 @@ pub struct ReplayManifest {
     /// Results for each executed operation
     pub operations: Vec<OperationManifest>,
     
-    /// Captured environment variables relevant to the build (sorted)
+    /// Captured environment variables relevant to the build (sorted).
+    /// Values are digests (`sha256:<hex>`), never the plain value; see
+    /// [`crate::env_capture`].
     pub environment: BTreeMap<String, String>,
     
     /// Whether the overall build succeeded
@@ -156,7 +158,10 @@ impl ReplayManifest {
     ///
     /// v3 added `status` and `interactive`. Both carry `#[serde(default)]`, so
     /// v2 manifests still deserialize.
-    pub const SCHEMA_VERSION: u32 = 3;
+    ///
+    /// v4 stores `environment` values as `sha256:<hex>` digests instead of
+    /// plain values.
+    pub const SCHEMA_VERSION: u32 = 4;
 
     /// Create the run-start stub, recording only what is known before any work
     /// happens. Rewritten in full by [`ReplayManifest::from_execution`] when the
@@ -206,7 +211,7 @@ impl ReplayManifest {
         goal: &str,
         variant: &str,
         result: &ExecutionResult,
-        environment: std::collections::HashMap<String, String>,
+        environment: BTreeMap<String, String>,
         workspace: &Path,
         interactive: bool,
         started_at: std::time::SystemTime,
@@ -220,9 +225,6 @@ impl ReplayManifest {
         let operations = result.executed_stages.iter()
             .map(OperationManifest::from_result)
             .collect();
-        
-        // Convert to BTreeMap for sorted output
-        let environment: BTreeMap<String, String> = environment.into_iter().collect();
         
         Self {
             build_id: build_id.to_string(),
@@ -250,7 +252,7 @@ impl ReplayManifest {
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("Failed to serialize manifest: {}", e))?;
         
-        std::fs::write(&manifest_path, json)
+        crate::private_fs::write_private(&manifest_path, json)
             .map_err(|e| format!("Failed to write manifest to {}: {}", manifest_path.display(), e))?;
         
         Ok(())
@@ -298,19 +300,13 @@ impl ReplayManifest {
                 continue;
             }
             
+            // Values are compared as digests; neither side is ever printed.
             if let Ok(actual_value) = std::env::var(key) {
-                if &actual_value != expected_value {
-                    warnings.push(ManifestWarning::EnvVarMismatch {
-                        key: key.clone(),
-                        expected: expected_value.clone(),
-                        actual: actual_value,
-                    });
+                if &crate::env_capture::digest_value(&actual_value) != expected_value {
+                    warnings.push(ManifestWarning::EnvVarMismatch { key: key.clone() });
                 }
             } else {
-                warnings.push(ManifestWarning::EnvVarMissing {
-                    key: key.clone(),
-                    expected: expected_value.clone(),
-                });
+                warnings.push(ManifestWarning::EnvVarMissing { key: key.clone() });
             }
         }
         
@@ -377,13 +373,10 @@ pub enum ManifestWarning {
     /// Environment variable differs from manifest
     EnvVarMismatch {
         key: String,
-        expected: String,
-        actual: String,
     },
     /// Environment variable missing that was present at build time
     EnvVarMissing {
         key: String,
-        expected: String,
     },
     /// Schema version is newer than supported
     SchemaVersionNewer {
@@ -400,12 +393,11 @@ impl std::fmt::Display for ManifestWarning {
                     &expected[..7.min(expected.len())], 
                     &actual[..7.min(actual.len())])
             }
-            ManifestWarning::EnvVarMismatch { key, expected, actual } => {
-                write!(f, "Environment variable {} differs: expected '{}', found '{}'", 
-                    key, expected, actual)
+            ManifestWarning::EnvVarMismatch { key } => {
+                write!(f, "Environment variable {} differs from the recorded run", key)
             }
-            ManifestWarning::EnvVarMissing { key, expected } => {
-                write!(f, "Environment variable {} missing (was '{}')", key, expected)
+            ManifestWarning::EnvVarMissing { key } => {
+                write!(f, "Environment variable {} missing (was set in the recorded run)", key)
             }
             ManifestWarning::SchemaVersionNewer { manifest_version, supported_version } => {
                 write!(f, "Manifest schema v{} is newer than supported v{}", 
@@ -487,7 +479,7 @@ mod tests {
                 },
             ],
             environment: BTreeMap::from([
-                ("RUST_BACKTRACE".to_string(), "1".to_string()),
+                ("RUST_BACKTRACE".to_string(), crate::env_capture::digest_value("1")),
             ]),
             success: true,
             duration_ms: 1500,

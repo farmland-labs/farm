@@ -9,6 +9,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Write the internal notice file to the .farm directory.
 /// This is called when the .farm directory is first created.
+/// Also restricts the directory to its owner (see [`private_fs`]).
 pub fn write_farm_notice(farm_dir: &Path) {
     let notice_path = farm_dir.join("INTERNAL-DO-NOT-RELY.md");
     // Always rewrite so the version + command surface stays in sync with the
@@ -42,10 +43,14 @@ This directory is safe to delete - it will be recreated as needed.
 "#,
         version = VERSION
     );
+    let _ = private_fs::restrict_dir(farm_dir);
     let _ = std::fs::write(&notice_path, content);
 }
 pub mod cmd;
 pub mod env;
+pub mod env_capture;
+pub mod dotenv;
+pub mod private_fs;
 pub mod task;
 pub mod stage;
 pub mod plan;
