@@ -1,0 +1,114 @@
+# Security
+
+`farm` runs the goals in your `Farmfile` and caches their results. This
+page tells you what farm does to protect your credentials and your
+workspace, what it does **not** protect against, and how to report a
+vulnerability.
+
+## Reporting a vulnerability
+
+Email [security@farmland.rocks](mailto:security@farmland.rocks). Please do not open a public issue
+for a security problem.
+
+Include:
+
+- the `farm` version (`farm --version`) and your OS
+- what an attacker can do, and what they need to do it
+- steps or a proof of concept, if you have one
+
+What happens next:
+
+- We acknowledge your report within 3 business days.
+- We keep you updated while we work on a fix, and agree on a
+  disclosure date with you.
+- With your permission, we credit you in the release notes.
+
+We will not take legal action against good-faith research on your own
+machines that gives us reasonable time to fix the issue before
+disclosure.
+
+Only the latest release receives security fixes.
+
+## Trust model
+
+A `Farmfile` is code. It is your code. `farm` runs each step with `/bin/sh -c` as your user,
+with your environment, in your workspace. Run `farm` only on `Farmfile`s
+and branches you would also run by hand.
+
+## What you can expect
+
+### `farm` itself stays offline
+
+`farm` makes no network connections. It contains no HTTP client, no
+telemetry and no update check. The only network traffic during a build
+comes from the commands your `Farmfile` runs.
+
+### Your credentials stay out of `farm`s records
+
+- **The run manifest never stores values.** `.farm/run/<build>/manifest.json`
+  records which build-relevant variables were set (`PATH`, `HOME`,
+  `CARGO_*`, `RUST_*`, `FARM_*`, compiler variables) and a SHA-256
+  digest of each value. `farm replay` can tell you that a variable
+  changed, but the manifest never contains the value.
+- **Credentials are not recorded at all.** A variable whose name
+  contains `TOKEN`, `KEY`, `SECRET`, `PASS`, `CRED` or `AUTH` is left
+  out of the manifest entirely.
+- **The `farm-buddy`s key never reaches your steps.** farm removes every
+  `FARM_BUDDY_*` variable from its environment at startup, before any
+  step runs.
+- **Computed variables are not logged.** The value an `env_command`
+  produces is passed to your steps but not written to `farm`s logs.
+
+### `.env` files are loaded with care
+
+- Only the `.env` in the directory you run `farm` from is read. `farm`
+  never searches parent directories, so a `.env` in a shared directory
+  or your home directory has no effect.
+- A variable that is already set wins over the file.
+- A `.env` cannot set variables that change how programs load code
+  (`LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`) or how `farm` finds its own
+  inputs (`FARM_FARMFILE`, `FARM_BUILD_ID`, `FARM_CTX`, `FARM_BUDDY_*`).
+  `farm` skips them and prints a warning.
+
+### Your build records are private
+
+On Unix, `.farm/` is readable only by you (mode `0700`), and the run
+manifests, work files and build logs `farm` writes are `0600`. Files
+from older versions are tightened when `farm` writes them again.
+
+On Windows, these files keep the default permissions of the workspace
+directory.
+
+### Steps cannot wait on input unexpectedly
+
+- On a terminal, `farm` runs steps interactively, so tools can prompt
+  you. Pressing `Ctrl-C` twice stops the step and everything it started.
+- Without a terminal, or with `--non-interactive`, steps get an empty
+  standard input. A step that asks for a password fails instead of
+  hanging.
+
+### The cache never restores files
+
+`farm`s cache decides whether a goal can be skipped; it never downloads,
+unpacks or restores build outputs. A goal is skipped only when its
+inputs hash to a known key and its declared outputs still exist on
+disk and match their recorded hashes. Hashes are full SHA-256.
+
+## What `farm` does not protect against
+
+- **Steps run with your permissions.** A step can read and change
+  anything your user can.
+- **Steps inherit your environment.** Apart from `FARM_BUDDY_*`, every
+  variable you have set reaches every step. The manifest protects what
+  `farm` records, not what a step does with a variable.
+- **Your `Farmfile` decides what a build prints.** If a step prints a
+  secret, it ends up in the build log. Its your log not `farm`s.
+
+## Recommendations
+
+- Treat a `Farmfile` like a script: review changes to it as you would
+  review code.
+- Keep secrets out of `.env` files in shared or checked-in
+  directories, and add `.env` to `.gitignore`.
+- Do not print secrets in build steps.
+- Update to the latest release.
