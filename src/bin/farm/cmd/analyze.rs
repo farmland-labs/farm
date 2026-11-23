@@ -19,6 +19,9 @@ pub(crate) fn handle_analyze_run(
     
     let workspace = std::env::current_dir()?;
     let target = args.target.as_ref().ok_or("No target specified")?;
+    // The target names the snapshot files under `.farm/`.
+    farm::vendor::protocol::ident::validate_name("goal", target)?;
+    farm::farm_dir::check(&workspace.join(".farm"))?;
     
     println!("🔍 Analyze mode: tracking file changes during execution");
     
@@ -353,7 +356,7 @@ pub(crate) fn handle_analyze_run(
             }
         }
         
-        std::fs::write(&diff_path, diff_content)?;
+        farm::private_fs::write_private(&diff_path, diff_content)?;
         
         println!();
         println!("💾 Snapshot files kept:");

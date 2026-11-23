@@ -79,6 +79,31 @@ from older versions are tightened when `farm` writes them again.
 On Windows, these files keep the default permissions of the workspace
 directory.
 
+### Names cannot escape `.farm/`
+
+- **Build ids, context names, goals and variants are checked.** They
+  become directory and file names under `.farm/`, so `farm` accepts only
+  letters, digits and a few separators (`.`, `_`, `-`), never `..` or a
+  leading `-`. A `/` in a branch name becomes `_` in its context name;
+  any other invalid value is refused. This holds whether the value comes
+  from the command line, the environment (`FARM_BUILD_ID`, `FARM_CTX`)
+  or a file in `.farm/`.
+- **`farm ctx env` is safe to `eval`.** Every value it prints is quoted,
+  so a branch name can never run as a shell command.
+
+### `.farm/` cannot be redirected
+
+- **Symlinks in `.farm/` are refused.** If `.farm`, `.farm/run`,
+  `.farm/ctx` or `.farm/cache` is a symlink, `farm` stops with an error
+  instead of reading, writing or deleting through it.
+- **Cleanup stays inside `.farm/`.** Removing old runs and contexts never
+  touches anything outside `.farm/`; a symlink inside it is removed as a
+  link, and its target is left alone.
+- **Writes replace, never follow.** State files are written to a
+  temporary file and renamed into place, so a crash never leaves a
+  half-written file, and a symlink planted at a file's name is replaced
+  rather than written through.
+
 ### Steps cannot wait on input unexpectedly
 
 - On a terminal, `farm` runs steps interactively, so tools can prompt
@@ -93,6 +118,9 @@ directory.
 unpacks or restores build outputs. A goal is skipped only when its
 inputs hash to a known key and its declared outputs still exist on
 disk and match their recorded hashes. Hashes are full SHA-256.
+
+A damaged cache file never blocks a build: `farm` moves it aside with a
+warning and continues with an empty cache.
 
 ## What `farm` does not protect against
 

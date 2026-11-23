@@ -230,7 +230,7 @@ impl WorkspaceSnapshot {
         use std::io::Write;
         
         let mut file_count = 0;
-        let file = File::create(output_path)
+        let file = crate::private_fs::create_private(output_path)
             .map_err(|e| format!("Failed to create snapshot file: {}", e))?;
         let mut writer = BufWriter::new(file);
         
@@ -334,7 +334,7 @@ impl WorkspaceSnapshot {
         use std::io::Write;
         
         let mut file_count = 0;
-        let file = File::create(output_path)
+        let file = crate::private_fs::create_private(output_path)
             .map_err(|e| format!("Failed to create snapshot file: {}", e))?;
         let mut writer = BufWriter::new(file);
         

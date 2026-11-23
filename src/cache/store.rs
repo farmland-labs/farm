@@ -221,6 +221,55 @@ impl CacheMetadata {
     }
 }
 
+/// Largest `goal-cache.json` farm will read. A bigger file is treated like
+/// a corrupt one: moved aside, and the cache starts empty.
+pub const MAX_CACHE_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Most entries kept in `goal-cache.json`. On save, invalidated entries go
+/// first, then the oldest.
+pub const MAX_CACHE_ENTRIES: usize = 10_000;
+
+/// Read `goal-cache.json`. A file that is too large or does not parse is
+/// moved aside (`goal-cache.json.corrupt-<timestamp>`) with a warning, and
+/// the cache starts empty: a damaged cache file costs cache hits, never the
+/// build.
+fn load_metadata(cache_file: &Path) -> CacheMetadata {
+    let meta = match fs::symlink_metadata(cache_file) {
+        Ok(meta) => meta,
+        Err(_) => return CacheMetadata::new(),
+    };
+    let problem = if !meta.is_file() {
+        "not a regular file".to_string()
+    } else if meta.len() > MAX_CACHE_FILE_BYTES {
+        format!("larger than {} bytes", MAX_CACHE_FILE_BYTES)
+    } else {
+        match fs::read_to_string(cache_file)
+            .map_err(|e| e.to_string())
+            .and_then(|c| serde_json::from_str::<CacheMetadata>(&c).map_err(|e| e.to_string()))
+        {
+            Ok(metadata) => return metadata,
+            Err(e) => e,
+        }
+    };
+    let aside = cache_file.with_extension(format!(
+        "json.corrupt-{}",
+        Utc::now().format("%Y%m%dT%H%M%S")
+    ));
+    match fs::rename(cache_file, &aside) {
+        Ok(()) => crate::vendor::log::warn!(
+            error = %problem,
+            moved_to = %aside.display(),
+            "Cache file unusable; starting with an empty cache"
+        ),
+        Err(e) => crate::vendor::log::warn!(
+            error = %problem,
+            rename_error = %e,
+            "Cache file unusable and could not be moved aside; starting with an empty cache"
+        ),
+    }
+    CacheMetadata::new()
+}
+
 /// Local cache store for target key metadata
 pub struct CacheStore {
     /// Path to the cache metadata file
@@ -239,14 +288,7 @@ impl CacheStore {
         let cache_file = cache_dir.join("goal-cache.json");
         
         // Load existing cache or create new
-        let metadata = if cache_file.exists() {
-            let content = fs::read_to_string(&cache_file)
-                .map_err(|e| format!("Failed to read cache file: {}", e))?;
-            serde_json::from_str(&content)
-                .map_err(|e| format!("Failed to parse cache file: {}", e))?
-        } else {
-            CacheMetadata::new()
-        };
+        let metadata = load_metadata(&cache_file);
         
         Ok(Self {
             cache_file: Some(cache_file),
@@ -344,15 +386,43 @@ impl CacheStore {
     }
     
     /// Save cache metadata to disk
+    ///
+    /// The write is atomic (temp file + rename), so a crash or a concurrent
+    /// farm process never leaves a half-written file. Two processes saving
+    /// at once can still lose one's update; that costs a cache hit, not
+    /// correctness.
+    // TODO: lock the file and merge on save so concurrent runs in the same
+    // workspace keep each other's entries.
     fn save(&self) -> Result<(), String> {
         if let Some(cache_file) = &self.cache_file {
+            {
+                let mut metadata = self.memory.write().unwrap();
+                enforce_entry_cap(&mut metadata.entries, MAX_CACHE_ENTRIES);
+            }
             let metadata = self.memory.read().unwrap();
             let content = serde_json::to_string_pretty(&*metadata)
                 .map_err(|e| format!("Failed to serialize cache: {}", e))?;
-            fs::write(cache_file, content)
+            crate::private_fs::write_private(cache_file, content)
                 .map_err(|e| format!("Failed to write cache file: {}", e))?;
         }
         Ok(())
+    }
+}
+
+/// Drop entries beyond `max`: invalidated ones first, then the oldest.
+fn enforce_entry_cap(entries: &mut HashMap<String, CacheEntry>, max: usize) {
+    if entries.len() <= max {
+        return;
+    }
+    let mut keys: Vec<(bool, DateTime<Utc>, String)> = entries
+        .iter()
+        .map(|(k, e)| (e.invalidated_at.is_none(), e.created_at, k.clone()))
+        .collect();
+    // Invalidated (false) sort first, then oldest.
+    keys.sort();
+    let excess = entries.len() - max;
+    for (_, _, key) in keys.into_iter().take(excess) {
+        entries.remove(&key);
     }
 }
 
@@ -360,6 +430,32 @@ impl CacheStore {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn corrupt_cache_file_is_moved_aside_not_fatal() {
+        let temp = TempDir::new().unwrap();
+        fs::write(temp.path().join("goal-cache.json"), "{ not json").unwrap();
+        let store = CacheStore::new(temp.path()).expect("corrupt cache must not block the build");
+        assert!(store.is_empty());
+        let moved = fs::read_dir(temp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().starts_with("goal-cache.json.corrupt-"));
+        assert!(moved);
+    }
+
+    #[test]
+    fn entry_cap_drops_invalidated_then_oldest() {
+        let mut entries = HashMap::new();
+        for (i, key) in ["a", "b", "c"].iter().enumerate() {
+            let mut e = make_entry(key);
+            e.created_at = Utc::now() - chrono::Duration::seconds(10 - i as i64);
+            entries.insert(key.to_string(), e);
+        }
+        entries.get_mut("c").unwrap().invalidated_at = Some(Utc::now());
+        enforce_entry_cap(&mut entries, 1);
+        assert_eq!(entries.keys().collect::<Vec<_>>(), vec!["b"]);
+    }
     
     fn make_entry(key: &str) -> CacheEntry {
         CacheEntry {

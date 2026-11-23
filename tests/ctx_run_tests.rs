@@ -122,7 +122,7 @@ fn test_ctx_run_init_shows_env_vars() {
 
     assert!(result.success);
     assert!(
-        result.stdout.contains("FARM_BUILD_ID=build-env"),
+        result.stdout.contains("FARM_BUILD_ID='build-env'"),
         "should show FARM_BUILD_ID"
     );
     assert!(

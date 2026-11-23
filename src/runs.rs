@@ -91,6 +91,11 @@ impl RunEntry {
     /// [`RunEntry::log_dir`] and the `_stdout` / `_stderr` pair instead.
     pub fn combined_log(&self) -> Option<PathBuf> {
         let manifest = self.manifest.as_ref()?;
+        // `manifest.json` is a file in the workspace: its goal and variant
+        // must be plain names before they become part of a path.
+        use crate::vendor::protocol::ident::validate_name;
+        validate_name("goal", &manifest.goal).ok()?;
+        validate_name("variant", &manifest.variant).ok()?;
         let path = self
             .log_dir()
             .join(format!("{}_{}.log", manifest.goal, manifest.variant));
@@ -137,7 +142,9 @@ pub fn list_runs(farm_dir: &Path) -> Vec<RunEntry> {
         .filter_map(|entry| {
             let entry = entry.ok()?;
             let dir = entry.path();
-            if !dir.is_dir() {
+            // `file_type` does not follow symlinks: a symlinked entry is not
+            // a run, and must never be read or pruned through.
+            if !entry.file_type().ok()?.is_dir() {
                 return None;
             }
             let mtime = entry

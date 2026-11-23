@@ -123,6 +123,10 @@ impl Executor {
         };
 
         std::fs::create_dir_all(&farm_dir).map_err(|e| format!("Failed to create .farm directory: {}", e))?;
+        // Refuse a symlinked `.farm` layout before anything is pruned or
+        // written there (an earlier build in a reused workspace may have
+        // planted the links).
+        crate::farm_dir::check(&farm_dir).map_err(|e| e.to_string())?;
         
         // Write notice file explaining the directory is internal
         write_farm_notice(&farm_dir);
@@ -147,6 +151,12 @@ impl Executor {
             .map(|s| s.to_string())
             .or_else(|| std::env::var("FARM_BUILD_ID").ok())
             .unwrap_or_else(|| generate_build_id(goal));
+        // The build id names a directory under `.farm/run/`; goal and variant
+        // name the log file.
+        use crate::vendor::protocol::ident;
+        ident::validate_build_id(&effective_build_id).map_err(|e| e.to_string())?;
+        ident::validate_name("goal", goal).map_err(|e| e.to_string())?;
+        ident::validate_name("variant", variant).map_err(|e| e.to_string())?;
 
         let run_dir = farm_dir.join("run").join(&effective_build_id);
         let log_dir = run_dir.join("log");
@@ -640,12 +650,33 @@ impl std::fmt::Debug for Executor {
 fn generate_build_id(goal: &str) -> String {
     let ts = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3f");
     let uuid = uuid::Uuid::now_v7().simple().to_string();
-    format!("{}-{}Z-{}", goal, ts, &uuid[uuid.len() - 6..])
+    format!("{}-{}Z-{}", build_id_prefix(goal), ts, &uuid[uuid.len() - 6..])
+}
+
+/// The goal as a build-id prefix: ASCII letters, digits, `_` and `-` only,
+/// starting with a letter or digit (see `ident::validate_build_id`).
+fn build_id_prefix(goal: &str) -> String {
+    let ascii: String = goal
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(64)
+        .collect();
+    let trimmed = ascii.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+    if trimmed.is_empty() { "run".to_string() } else { trimmed.to_string() }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::env::CapturedEnv;
+
+    #[test]
+    fn generated_build_ids_are_always_valid() {
+        use crate::vendor::protocol::ident::validate_build_id;
+        for goal in ["build", "_private", "bäckerei", "-x", "___"] {
+            let id = super::generate_build_id(goal);
+            assert!(validate_build_id(&id).is_ok(), "{goal} -> {id}");
+        }
+    }
     use std::ffi::OsString;
 
     #[test]

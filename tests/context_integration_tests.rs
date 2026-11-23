@@ -513,7 +513,7 @@ fn test_init_run_auto_creates_default_context() {
 
 #[test]
 fn test_context_paths_structure() {
-    let ctx = ContextPaths::new(Path::new("/workspace"), "myctx");
+    let ctx = ContextPaths::new(Path::new("/workspace"), "myctx").unwrap();
 
     assert_eq!(ctx.name, "myctx");
     assert_eq!(ctx.ctx_dir, PathBuf::from("/workspace/.farm/ctx/myctx"));
@@ -522,7 +522,7 @@ fn test_context_paths_structure() {
 
 #[test]
 fn test_mount_path_without_variant() {
-    let ctx = ContextPaths::new(Path::new("/ws"), "test");
+    let ctx = ContextPaths::new(Path::new("/ws"), "test").unwrap();
 
     let path = ctx.mount_path("build", "model", None);
     assert_eq!(path, PathBuf::from("/ws/.farm/ctx/test/mnt/build_model"));
@@ -530,7 +530,7 @@ fn test_mount_path_without_variant() {
 
 #[test]
 fn test_mount_path_with_variant() {
-    let ctx = ContextPaths::new(Path::new("/ws"), "test");
+    let ctx = ContextPaths::new(Path::new("/ws"), "test").unwrap();
 
     let path = ctx.mount_path("build", "model", Some("debug"));
     assert_eq!(path, PathBuf::from("/ws/.farm/ctx/test/mnt/build_model_debug"));

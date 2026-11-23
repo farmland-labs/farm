@@ -43,14 +43,19 @@ This directory is safe to delete - it will be recreated as needed.
 "#,
         version = VERSION
     );
+    // Never chmod or write through a symlinked `.farm` (see [`farm_dir`]).
+    if farm_dir::check(farm_dir).is_err() {
+        return;
+    }
     let _ = private_fs::restrict_dir(farm_dir);
-    let _ = std::fs::write(&notice_path, content);
+    let _ = private_fs::write_private(&notice_path, content);
 }
 pub mod cmd;
 pub mod env;
 pub mod env_capture;
 pub mod dotenv;
 pub mod private_fs;
+pub mod farm_dir;
 pub mod task;
 pub mod stage;
 pub mod plan;

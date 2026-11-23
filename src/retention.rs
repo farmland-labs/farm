@@ -93,7 +93,7 @@ pub fn prune(
             continue;
         }
 
-        match std::fs::remove_dir_all(&run.dir) {
+        match crate::farm_dir::remove(farm_dir, &run.dir) {
             Ok(()) => outcome.removed.push(run.build_id.clone()),
             Err(e) => outcome
                 .errors
@@ -139,7 +139,7 @@ pub fn prune_all(farm_dir: &Path, keep: usize) -> PruneOutcome {
             continue;
         }
 
-        match std::fs::remove_dir_all(&run.dir) {
+        match crate::farm_dir::remove(farm_dir, &run.dir) {
             Ok(()) => outcome.removed.push(run.build_id.clone()),
             Err(e) => outcome
                 .errors
@@ -173,7 +173,7 @@ pub fn prune_orphans(farm_dir: &Path, policy: &RetentionPolicy) -> PruneOutcome 
             continue;
         }
 
-        match std::fs::remove_dir_all(&run.dir) {
+        match crate::farm_dir::remove(farm_dir, &run.dir) {
             Ok(()) => outcome.removed.push(run.build_id.clone()),
             Err(e) => outcome
                 .errors
