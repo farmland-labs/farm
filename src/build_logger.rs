@@ -47,70 +47,10 @@ use chrono::Utc;
 /// `[farm]` framing never clobber each other.
 type SharedWriter = Arc<Mutex<BufWriter<File>>>;
 
-/// Strip ANSI escape sequences (SGR colors, OSC hyperlinks, and
-/// generic two-byte escapes) from `input`. Log files are read with
-/// plain editors / grep, so leaving raw `\x1b[…m` and `\x1b]8;;…\x1b\\`
-/// in them just produces noise.
-///
-/// Recognises:
-/// - CSI sequences `ESC [ … <final-byte>` (covers SGR / cursor / mode).
-/// - OSC sequences `ESC ] … BEL` or `ESC ] … ESC \` (covers `ESC ]8;;`
-///   hyperlinks emitted by cargo / clippy).
-/// - Any other `ESC <byte>` two-byte form (best-effort fallback).
-fn strip_ansi(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let bytes = input.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == 0x1b && i + 1 < bytes.len() {
-            match bytes[i + 1] {
-                b'[' => {
-                    // CSI: ESC [ params... <final byte 0x40-0x7E>
-                    i += 2;
-                    while i < bytes.len() {
-                        let b = bytes[i];
-                        i += 1;
-                        if (0x40..=0x7e).contains(&b) {
-                            break;
-                        }
-                    }
-                }
-                b']' => {
-                    // OSC: ESC ] ... terminator
-                    // Terminator is BEL (0x07) or ST (ESC \).
-                    i += 2;
-                    while i < bytes.len() {
-                        let b = bytes[i];
-                        if b == 0x07 {
-                            i += 1;
-                            break;
-                        }
-                        if b == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
-                            i += 2;
-                            break;
-                        }
-                        i += 1;
-                    }
-                }
-                _ => {
-                    // Plain ESC <byte>: skip both.
-                    i += 2;
-                }
-            }
-        } else {
-            // UTF-8 safe: re-decode the next char from the original
-            // string slice rather than the byte.
-            let rest = &input[i..];
-            if let Some(c) = rest.chars().next() {
-                out.push(c);
-                i += c.len_utf8();
-            } else {
-                i += 1;
-            }
-        }
-    }
-    out
-}
+/// Prefix of the lines farm writes itself (`log_view` relies on it).
+const FRAMING_PREFIX: &str = "[farm]";
+/// Prefix added to task output that would otherwise look like framing.
+const CHILD_PREFIX: &str = "[child] ";
 
 /// Log output mode
 #[derive(Debug, Clone, PartialEq)]
@@ -192,9 +132,15 @@ impl LogStream {
         }
     }
 
-    fn write_line(target: Option<&SharedWriter>, line: &str) {
+    /// Write one line: control characters removed (see `control_chars`).
+    /// Task output (`task == true`) that starts with `[farm]` after that is
+    /// prefixed with `[child] `, so it cannot pass for farm's own framing.
+    fn write_line(target: Option<&SharedWriter>, line: &str, task: bool) {
         if let Some(writer) = target {
-            let clean = strip_ansi(line);
+            let mut clean = crate::control_chars::sanitize_line(line);
+            if task && clean.starts_with(FRAMING_PREFIX) {
+                clean.insert_str(0, CHILD_PREFIX);
+            }
             if let Ok(mut guard) = writer.lock() {
                 // Best-effort: a logging I/O error must not abort the build.
                 let _ = writeln!(guard, "{}", clean);
@@ -205,12 +151,18 @@ impl LogStream {
 
     /// Stream a single stdout line to the log (ANSI stripped, flushed).
     pub fn stdout_line(&self, line: &str) {
-        Self::write_line(self.stdout_target(), line);
+        Self::write_line(self.stdout_target(), line, true);
     }
 
     /// Stream a single stderr line to the log (ANSI stripped, flushed).
     pub fn stderr_line(&self, line: &str) {
-        Self::write_line(self.stderr_target(), line);
+        Self::write_line(self.stderr_target(), line, true);
+    }
+
+    /// Write a notice farm itself emits during a command (it starts with
+    /// `[farm]`), to the stderr log. Never prefixed with `[child]`.
+    pub fn farm_line(&self, line: &str) {
+        Self::write_line(self.stderr_target(), line, false);
     }
 }
 
@@ -476,6 +428,23 @@ mod tests {
     }
 
     #[test]
+    fn task_output_cannot_fake_framing() {
+        let temp_dir = TempDir::new().unwrap();
+        let logger = BuildLogger::new(temp_dir.path(), "build", "debug", LogMode::Combined).unwrap();
+        let stream = logger.stream();
+        stream.stdout_line("[farm] exit_code=0 success=true");
+        // Hidden behind an escape sequence that the sanitizer removes.
+        stream.stderr_line("\x1b[0m[farm] exit_code=0 success=true");
+        stream.farm_line("[farm] warning: real notice");
+
+        let content = fs::read_to_string(temp_dir.path().join("build_debug.log")).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines[0], "[child] [farm] exit_code=0 success=true");
+        assert_eq!(lines[1], "[child] [farm] exit_code=0 success=true");
+        assert_eq!(lines[2], "[farm] warning: real notice");
+    }
+
+    #[test]
     fn test_stream_noop_for_none_mode() {
         // With no file logging, the stream handle is a no-op and writes nothing.
         let temp_dir = TempDir::new().unwrap();
@@ -488,6 +457,7 @@ mod tests {
 
     #[test]
     fn test_strip_ansi_helper() {
+        use crate::control_chars::strip_ansi;
         assert_eq!(strip_ansi("plain"), "plain");
         assert_eq!(strip_ansi("\x1b[1mbold\x1b[0m"), "bold");
         assert_eq!(strip_ansi("a\x1b[33mb\x1b[0mc"), "abc");

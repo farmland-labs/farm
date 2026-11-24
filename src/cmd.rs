@@ -29,12 +29,59 @@ use crate::task::Context;
 ///
 /// Newline handling matches `lines()`: a trailing `\n` (and a `\r`
 /// directly before it) is stripped; a final unterminated line is kept.
-fn stream_lines(mut reader: impl BufRead, stream: &str, mut emit: impl FnMut(String)) {
+/// Longest line farm buffers. A longer line is passed on in pieces of this
+/// size, so a task that never prints a newline cannot exhaust memory.
+const MAX_LINE_BYTES: usize = 64 * 1024;
+
+/// Output of [`stream_lines`]: a task's line, or a notice from farm.
+enum Out {
+  Task(String),
+  Notice(String),
+}
+
+impl Out {
+  fn text(&self) -> &str {
+    match self {
+      Out::Task(s) | Out::Notice(s) => s,
+    }
+  }
+}
+
+/// `read_until(b'\n')` that stops after `max` bytes. Returns the bytes read
+/// (0 at EOF).
+fn read_line_capped(reader: &mut impl BufRead, buf: &mut Vec<u8>, max: usize) -> std::io::Result<usize> {
+  let mut total = 0;
+  loop {
+    let available = match reader.fill_buf() {
+      Ok(b) => b,
+      Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+      Err(e) => return Err(e),
+    };
+    if available.is_empty() {
+      return Ok(total);
+    }
+    let room = max - buf.len();
+    let window = &available[..available.len().min(room)];
+    let (used, done) = match window.iter().position(|&b| b == b'\n') {
+      Some(i) => (i + 1, true),
+      None => (window.len(), buf.len() + window.len() >= max),
+    };
+    buf.extend_from_slice(&available[..used]);
+    reader.consume(used);
+    total += used;
+    if done {
+      return Ok(total);
+    }
+  }
+}
+
+fn stream_lines(mut reader: impl BufRead, stream: &str, mut emit: impl FnMut(Out)) {
   let mut buf = Vec::new();
   let mut warned_lossy = false;
+  let mut warned_long = false;
   loop {
     buf.clear();
-    match reader.read_until(b'\n', &mut buf) {
+    match read_line_capped(&mut reader, &mut buf, MAX_LINE_BYTES) {
       Ok(0) => break, // EOF
       Ok(_) => {
         if buf.last() == Some(&b'\n') {
@@ -42,24 +89,30 @@ fn stream_lines(mut reader: impl BufRead, stream: &str, mut emit: impl FnMut(Str
           if buf.last() == Some(&b'\r') {
             buf.pop();
           }
+        } else if buf.len() >= MAX_LINE_BYTES && !warned_long {
+          warned_long = true;
+          emit(Out::Notice(format!(
+            "[farm] warning: line on {stream} longer than {} KiB; split into pieces",
+            MAX_LINE_BYTES / 1024
+          )));
         }
         match String::from_utf8_lossy(&buf) {
-          Cow::Borrowed(s) => emit(s.to_owned()),
+          Cow::Borrowed(s) => emit(Out::Task(s.to_owned())),
           Cow::Owned(s) => {
             if !warned_lossy {
               warned_lossy = true;
-              emit(format!(
+              emit(Out::Notice(format!(
                 "[farm] warning: non-UTF-8 bytes on {stream}; decoded lossily (output preserved, not truncated)"
-              ));
+              )));
             }
-            emit(s);
+            emit(Out::Task(s));
           }
         }
       }
       Err(e) => {
-        emit(format!(
+        emit(Out::Notice(format!(
           "[farm] warning: read error on {stream}: {e}; output may be incomplete"
-        ));
+        )));
         break;
       }
     }
@@ -161,7 +214,7 @@ impl<'i> WrappedCommand<'i> {
             crate::errln!("❌ {}", msg);
           }
           if let Some(ref l) = ctx.log {
-            l.stderr_line(&format!("[farm] {}", msg));
+            l.farm_line(&format!("[farm] {}", msg));
           }
           return Ok(CommandResult {
             success: false,
@@ -189,15 +242,18 @@ impl<'i> WrappedCommand<'i> {
           let log = log.clone();
           let handle = thread::spawn(move || {
             let reader = BufReader::new(stdout_handle);
-            stream_lines(reader, "stdout", |line| {
+            stream_lines(reader, "stdout", |out| {
               // Print to the console first so the live stdout stream (which
               // a parent process may capture) is never delayed by the
               // per-line log flush below.
               if !silent {
-                out_line(&line);
+                out_line(out.text());
               }
               if let Some(ref l) = log {
-                l.stdout_line(&line);
+                match &out {
+                  Out::Task(line) => l.stdout_line(line),
+                  Out::Notice(line) => l.farm_line(line),
+                }
               }
             });
           });
@@ -209,12 +265,15 @@ impl<'i> WrappedCommand<'i> {
           let log = log.clone();
           let handle = thread::spawn(move || {
             let reader = BufReader::new(stderr_handle);
-            stream_lines(reader, "stderr", |line| {
+            stream_lines(reader, "stderr", |out| {
               if !silent {
-                err_line(&line);
+                err_line(out.text());
               }
               if let Some(ref l) = log {
-                l.stderr_line(&line);
+                match &out {
+                  Out::Task(line) => l.stderr_line(line),
+                  Out::Notice(line) => l.farm_line(line),
+                }
               }
             });
           });
@@ -223,14 +282,16 @@ impl<'i> WrappedCommand<'i> {
 
       } else {
         // Merge mode (default): use a channel to serialize output in arrival order.
-        let (tx, rx) = mpsc::channel::<String>();
+        // Bounded: a slow console or log applies back-pressure to the task's
+        // pipes instead of buffering without limit.
+        let (tx, rx) = mpsc::sync_channel::<Out>(1024);
 
         if let Some(stdout_handle) = child.stdout.take() {
           let tx_stdout = tx.clone();
           let handle = thread::spawn(move || {
             let reader = BufReader::new(stdout_handle);
-            stream_lines(reader, "stdout", |line| {
-              let _ = tx_stdout.send(line);
+            stream_lines(reader, "stdout", |out| {
+              let _ = tx_stdout.send(out);
             });
           });
           handles.push(handle);
@@ -240,8 +301,8 @@ impl<'i> WrappedCommand<'i> {
           let tx_stderr = tx;
           let handle = thread::spawn(move || {
             let reader = BufReader::new(stderr_handle);
-            stream_lines(reader, "stderr", |line| {
-              let _ = tx_stderr.send(line);
+            stream_lines(reader, "stderr", |out| {
+              let _ = tx_stderr.send(out);
             });
           });
           handles.push(handle);
@@ -252,12 +313,15 @@ impl<'i> WrappedCommand<'i> {
         let silent = ctx.silent;
         let log_recv = log.clone();
         let receiver_handle = thread::spawn(move || {
-          for line in rx {
+          for out in rx {
             if !silent {
-              out_line(&line);
+              out_line(out.text());
             }
             if let Some(ref l) = log_recv {
-              l.stdout_line(&line);
+              match &out {
+                Out::Task(line) => l.stdout_line(line),
+                Out::Notice(line) => l.farm_line(line),
+              }
             }
           }
         });
@@ -276,7 +340,7 @@ impl<'i> WrappedCommand<'i> {
           err_line(msg);
         }
         if let Some(ref l) = ctx.log {
-          l.stderr_line(msg);
+          l.farm_line(msg);
         }
       }
 
@@ -356,7 +420,7 @@ impl<'i> WrappedCommand<'i> {
           crate::errln!("❌ {}", msg);
         }
         if let Some(ref l) = ctx.log {
-          l.stderr_line(&format!("[farm] {}", msg));
+          l.farm_line(&format!("[farm] {}", msg));
         }
         return Ok(CommandResult { success: false, exit_code: None, stdout: String::new(), stderr: msg });
       }
@@ -435,6 +499,18 @@ impl<'i> WrappedCommand<'i> {
               line.pop(); // drop '\n'
               if line.last() == Some(&b'\r') { line.pop(); }
               l.stdout_line(&String::from_utf8_lossy(&line));
+            }
+            // Bound the partial line. Progress bars redraw with `\r` and no
+            // newline: keep only the text after the last `\r` (what the
+            // terminal shows), and pass on anything still too long.
+            if pending.len() > MAX_LINE_BYTES {
+              if let Some(pos) = pending.iter().rposition(|&b| b == b'\r') {
+                pending.drain(..=pos);
+              }
+              if pending.len() > MAX_LINE_BYTES {
+                l.stdout_line(&String::from_utf8_lossy(&pending));
+                pending.clear();
+              }
             }
           }
         }
@@ -683,7 +759,7 @@ mod tests {
 
   fn collect(data: &[u8], stream: &str) -> Vec<String> {
     let mut out = Vec::new();
-    stream_lines(Cursor::new(data.to_vec()), stream, |l| out.push(l));
+    stream_lines(Cursor::new(data.to_vec()), stream, |l| out.push(l.text().to_string()));
     out
   }
 
@@ -714,6 +790,20 @@ mod tests {
     // Both corrupted lines are still present despite the single warning.
     assert!(out.iter().any(|l| l == "\u{fffd}one"), "{out:?}");
     assert!(out.iter().any(|l| l == "\u{fffd}two"), "{out:?}");
+  }
+
+  #[test]
+  fn overlong_line_is_split_with_one_notice() {
+    let mut data = vec![b'x'; MAX_LINE_BYTES * 2 + 10];
+    data.push(b'\n');
+    let mut tasks = Vec::new();
+    let mut notices = 0;
+    stream_lines(Cursor::new(data), "stdout", |o| match o {
+      Out::Task(s) => tasks.push(s.len()),
+      Out::Notice(_) => notices += 1,
+    });
+    assert_eq!(tasks, vec![MAX_LINE_BYTES, MAX_LINE_BYTES, 10]);
+    assert_eq!(notices, 1);
   }
 
   #[test]

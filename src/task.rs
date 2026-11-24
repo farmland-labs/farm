@@ -45,6 +45,11 @@ pub struct Context<'a> {
 pub trait Callable {
   fn run(&self, ctx: &Context) -> TaskExecutionResult;
   fn label(&self) -> String;
+  /// The exact argument vector this task runs, for the cache key. The
+  /// default (the label as one element) suits tasks without an argv.
+  fn argv(&self) -> Vec<String> {
+    vec![self.label()]
+  }
 }
 
 
@@ -81,6 +86,10 @@ impl Callable for Exec {
 
   fn label(&self) -> String {
     self.args.join(" ")
+  }
+
+  fn argv(&self) -> Vec<String> {
+    self.args.clone()
   }
 }
 

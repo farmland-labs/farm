@@ -34,6 +34,10 @@ pub fn normalize(content: &str, options: &NormalizeOptions) -> String {
 
     for line in content.lines() {
         let line = collapse_carriage_returns(line);
+        // A log file can be edited by anything that ran in the workspace:
+        // never pass control sequences on to the reader's terminal.
+        let safe = crate::control_chars::sanitize_line(line);
+        let line = safe.as_str();
 
         if is_framing(line) {
             if options.only_output {

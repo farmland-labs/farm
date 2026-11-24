@@ -18,6 +18,7 @@ const DENIED_NAMES: &[&str] = &[
     "FARM_FARMFILE",
     "FARM_BUILD_ID",
     "FARM_CTX",
+    crate::cache::CACHE_DIR_ENV,
 ];
 
 /// Variable prefixes a `.env` file may never set.
@@ -91,6 +92,7 @@ mod tests {
             "FARM_FARMFILE",
             "FARM_BUILD_ID",
             "FARM_CTX",
+            "FARM_CACHE_DIR",
             "FARM_BUDDY_API_KEY",
         ] {
             assert!(is_denied(name), "{name} must be denied");

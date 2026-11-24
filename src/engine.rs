@@ -137,11 +137,12 @@ impl Executor {
         // Write notice file explaining the directory is internal
         write_farm_notice(&farm_dir);
         
-        // Create cache lookup (or disabled if --no-cache)
-        let cache_dir = farm_dir.join("cache");
+        // Create cache lookup (or disabled if --no-cache). The index lives
+        // in `.farm/cache/` unless `FARM_CACHE_DIR` points elsewhere.
         let cache = if no_cache {
             CacheLookup::disabled()
         } else {
+            let cache_dir = crate::cache::cache_dir(&farm_dir)?;
             CacheLookup::new(&cache_dir).map_err(|e| format!("Failed to create cache: {}", e))?
         };
         
@@ -429,11 +430,10 @@ impl Executor {
         // Check cache if inputs AND outputs are declared
         // Without outputs declared, we can't verify cache validity
         let target_key = if !stage.inputs.is_empty() && !stage.outputs.is_empty() {
-            // Compute target key for cache lookup
-            let command = stage.tasks.iter()
-                .map(|t| t.label())
-                .collect::<Vec<_>>()
-                .join("; ");
+            // Compute target key for cache lookup. The fingerprint covers
+            // every task's argv, the operation's definition and the
+            // `[env]` globals (see `cache::operation_fingerprint`).
+            let command = crate::cache::operation_fingerprint(stage, &exec_ctx.globals);
             
             // Merge global [cache] env_key with stage's declared_env
             // Global env_key are added as Capture, stage env overrides (downstream wins)

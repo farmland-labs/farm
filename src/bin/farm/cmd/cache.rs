@@ -51,7 +51,7 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
     use farm::cache::CacheStore;
     
     let workspace = std::env::current_dir()?;
-    let cache_dir = workspace.join(".farm").join("cache");
+    let cache_dir = farm::cache::cache_dir(&workspace.join(".farm"))?;
     
     match command {
         CacheCommands::List { format } => {

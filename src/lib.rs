@@ -53,6 +53,7 @@ This directory is safe to delete - it will be recreated as needed.
 pub mod cmd;
 pub mod lifecycle;
 pub mod console;
+pub mod control_chars;
 pub mod env;
 pub mod env_capture;
 pub mod dotenv;

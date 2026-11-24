@@ -186,7 +186,7 @@ pub fn hash_file_patterns(workspace: &Path, patterns: &[String], stage_name: &st
     let start = std::time::Instant::now();
     
     // Hash files (parallel or sequential) -> Vec<(relative_path, hash, bytes)>
-    let file_hashes: Result<Vec<(String, String, u64)>, String> = if use_parallel {
+    let file_hashes: Result<Vec<(Vec<u8>, String, u64)>, String> = if use_parallel {
         trace!("Using parallel hashing for {} files", file_count);
         all_files
             .par_iter()
@@ -208,8 +208,8 @@ pub fn hash_file_patterns(workspace: &Path, patterns: &[String], stage_name: &st
     let mut total_bytes: u64 = 0;
     
     for (rel_path, hash, bytes) in &file_hashes {
-        trace!("  hashed: {} ({} bytes)", rel_path, bytes);
-        final_hasher.update(rel_path.as_bytes());
+        trace!("  hashed: {} ({} bytes)", String::from_utf8_lossy(rel_path), bytes);
+        final_hasher.update(rel_path);
         final_hasher.update(b"\0");
         final_hasher.update(hash.as_bytes());
         final_hasher.update(b"\0");
@@ -230,13 +230,17 @@ pub fn hash_file_patterns(workspace: &Path, patterns: &[String], stage_name: &st
 }
 
 /// Hash a single file and return (relative_path, hash, bytes_read)
-fn hash_single_file(workspace: &Path, path: &Path) -> Result<(String, String, u64), String> {
+///
+/// The path is kept as raw bytes: a lossy UTF-8 conversion would map
+/// distinct non-UTF-8 names to the same string.
+fn hash_single_file(workspace: &Path, path: &Path) -> Result<(Vec<u8>, String, u64), String> {
     // Get relative path for deterministic key
-    let rel_path_str = if let Ok(rel_path) = path.strip_prefix(workspace) {
-        rel_path.to_string_lossy().to_string()
-    } else {
-        path.to_string_lossy().to_string()
-    };
+    let rel_path_bytes = path
+        .strip_prefix(workspace)
+        .unwrap_or(path)
+        .as_os_str()
+        .as_encoded_bytes()
+        .to_vec();
     
     // Hash file content
     let mut hasher = Sha256::new();
@@ -263,7 +267,7 @@ fn hash_single_file(workspace: &Path, path: &Path) -> Result<(String, String, u6
         }
     }
     
-    Ok((rel_path_str, hex::encode(hasher.finalize()), total_bytes))
+    Ok((rel_path_bytes, hex::encode(hasher.finalize()), total_bytes))
 }
 
 /// Hash a string using SHA-256
