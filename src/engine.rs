@@ -137,12 +137,14 @@ impl Executor {
         // Write notice file explaining the directory is internal
         write_farm_notice(&farm_dir);
         
-        // Create cache lookup (or disabled if --no-cache). The index lives
-        // in `.farm/cache/` unless `FARM_CACHE_DIR` points elsewhere.
+        // Create cache lookup (or disabled if --no-cache). One index per
+        // context (branch): `.farm/cache/<ctx>/`, so a build never matches
+        // outputs another branch left in the workspace.
         let cache = if no_cache {
             CacheLookup::disabled()
         } else {
-            let cache_dir = crate::cache::cache_dir(&farm_dir)?;
+            let ctx = crate::context::current_context_name(&self.workspace);
+            let cache_dir = crate::cache::cache_dir(&farm_dir, &ctx)?;
             CacheLookup::new(&cache_dir).map_err(|e| format!("Failed to create cache: {}", e))?
         };
         

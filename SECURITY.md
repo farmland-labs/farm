@@ -67,8 +67,7 @@ comes from the commands your `Farmfile` runs.
 - A variable that is already set wins over the file.
 - A `.env` cannot set variables that change how programs load code
   (`LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`) or how `farm` finds its own
-  inputs (`FARM_FARMFILE`, `FARM_BUILD_ID`, `FARM_CTX`, `FARM_CACHE_DIR`,
-  `FARM_BUDDY_*`).
+  inputs (`FARM_FARMFILE`, `FARM_BUILD_ID`, `FARM_CTX`, `FARM_BUDDY_*`).
   `farm` skips them and prints a warning.
 
 ### Your build records are private
@@ -122,7 +121,8 @@ directory.
   again when it prints, in case a log file was edited; `farm log --raw`
   prints the file as it is.
 - **A step cannot fake `farm`'s own lines.** A line of step output that
-  starts with `[farm]` is written as `[child] [farm] …`.
+  starts with `[farm]` is written with the stream it came from in front
+  (`[stdout] [farm] …`, `[stderr] [farm] …`, `[tty] [farm] …`).
 - **Very long lines are split.** A line longer than 64 KiB is written in
   pieces, so output without line breaks cannot exhaust memory.
 
@@ -160,9 +160,11 @@ of every step, the operation's definition (inputs, outputs,
 dependencies), the `[env]` values and the declared environment
 variables. Changing any of them runs the goal again.
 
-`FARM_CACHE_DIR` moves the cache index out of `.farm/cache/`, for
-example to keep one index per branch when several branches are built
-in the same workspace. It must be an absolute path.
+**Each branch has its own cache.** The cache index is kept per `farm`
+context (`.farm/cache/<context>/`), and the context follows your branch.
+When several branches are built in the same workspace one after
+another, a build never uses an entry another branch wrote, so outputs
+another branch left on disk are rebuilt rather than reused.
 
 A damaged cache file never blocks a build: `farm` moves it aside with a
 warning and continues with an empty cache.
@@ -175,11 +177,10 @@ warning and continues with an empty cache.
   variable you have set reaches every step. The manifest protects what
   `farm` records, not what a step does with a variable.
 - **The cache trusts your workspace.** A skipped goal keeps the outputs
-  that are on disk. Anything that ran in the same workspace before (an
-  earlier build of another branch, for example) can leave outputs
-  behind, and a step running as your user can also edit the cache
-  index. If you build code you do not trust in a workspace, use
-  `--no-cache` or a separate `FARM_CACHE_DIR` per branch for it.
+  that are on disk. A step running as your user can edit the files in
+  `.farm/`, including another branch's cache index. If you build code
+  you do not trust in a workspace, use `--no-cache` for it, or a
+  separate workspace.
 - **Processes that detach themselves are not stopped.** A program that
   starts a new session or daemonizes on purpose (`setsid`, most system
   services) leaves the step's process group, and `farm` does not track

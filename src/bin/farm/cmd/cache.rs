@@ -51,7 +51,9 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
     use farm::cache::CacheStore;
     
     let workspace = std::env::current_dir()?;
-    let cache_dir = farm::cache::cache_dir(&workspace.join(".farm"))?;
+    // The index of the current context (branch): `.farm/cache/<ctx>/`.
+    let ctx = farm::context::current_context_name(&workspace);
+    let cache_dir = farm::cache::cache_dir(&workspace.join(".farm"), &ctx)?;
     
     match command {
         CacheCommands::List { format } => {

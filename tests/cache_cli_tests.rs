@@ -30,6 +30,7 @@ impl TestWorkspace {
 
     fn run_farm(&self, args: &[&str]) -> TestResult {
         let output = Command::new(env!("CARGO_BIN_EXE_farm"))
+            .env_remove("FARM_CTX")
             .args(args)
             .current_dir(self.path())
             .output()
@@ -44,7 +45,8 @@ impl TestWorkspace {
 
     /// Create a fake cache entry by writing directly to the cache file
     fn create_cache_entry(&self, target_key: &str, content_hash: &str, stage_name: &str) {
-        let cache_dir = self.path().join(".farm/cache");
+        // Cache index of the default context (no git, no FARM_CTX).
+        let cache_dir = self.path().join(".farm/cache/_main");
         fs::create_dir_all(&cache_dir).expect("create cache dir");
         
         let cache_file = cache_dir.join("goal-cache.json");

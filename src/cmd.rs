@@ -10,6 +10,7 @@ use crate::vendor::log::debug;
 
 use anyhow::Result;
 
+use crate::build_logger::OutputSource;
 use crate::task::Context;
 
 /// Stream a child's output line by line, tolerant of non-UTF-8 bytes.
@@ -33,16 +34,26 @@ use crate::task::Context;
 /// size, so a task that never prints a newline cannot exhaust memory.
 const MAX_LINE_BYTES: usize = 64 * 1024;
 
-/// Output of [`stream_lines`]: a task's line, or a notice from farm.
+/// Output of [`stream_lines`]: a task's line and its stream, or a notice
+/// from farm.
 enum Out {
-  Task(String),
+  Task(OutputSource, String),
   Notice(String),
 }
 
 impl Out {
   fn text(&self) -> &str {
     match self {
-      Out::Task(s) | Out::Notice(s) => s,
+      Out::Task(_, s) | Out::Notice(s) => s,
+    }
+  }
+
+  /// Write to the build log: task lines with their stream, notices as
+  /// farm's own.
+  fn log_to(&self, log: &crate::build_logger::LogStream) {
+    match self {
+      Out::Task(source, line) => log.task_line(*source, line),
+      Out::Notice(line) => log.farm_line(line),
     }
   }
 }
@@ -75,7 +86,8 @@ fn read_line_capped(reader: &mut impl BufRead, buf: &mut Vec<u8>, max: usize) ->
   }
 }
 
-fn stream_lines(mut reader: impl BufRead, stream: &str, mut emit: impl FnMut(Out)) {
+fn stream_lines(mut reader: impl BufRead, source: OutputSource, mut emit: impl FnMut(Out)) {
+  let stream = source.name();
   let mut buf = Vec::new();
   let mut warned_lossy = false;
   let mut warned_long = false;
@@ -97,7 +109,7 @@ fn stream_lines(mut reader: impl BufRead, stream: &str, mut emit: impl FnMut(Out
           )));
         }
         match String::from_utf8_lossy(&buf) {
-          Cow::Borrowed(s) => emit(Out::Task(s.to_owned())),
+          Cow::Borrowed(s) => emit(Out::Task(source, s.to_owned())),
           Cow::Owned(s) => {
             if !warned_lossy {
               warned_lossy = true;
@@ -105,7 +117,7 @@ fn stream_lines(mut reader: impl BufRead, stream: &str, mut emit: impl FnMut(Out
                 "[farm] warning: non-UTF-8 bytes on {stream}; decoded lossily (output preserved, not truncated)"
               )));
             }
-            emit(Out::Task(s));
+            emit(Out::Task(source, s));
           }
         }
       }
@@ -242,7 +254,7 @@ impl<'i> WrappedCommand<'i> {
           let log = log.clone();
           let handle = thread::spawn(move || {
             let reader = BufReader::new(stdout_handle);
-            stream_lines(reader, "stdout", |out| {
+            stream_lines(reader, OutputSource::Stdout, |out| {
               // Print to the console first so the live stdout stream (which
               // a parent process may capture) is never delayed by the
               // per-line log flush below.
@@ -250,10 +262,7 @@ impl<'i> WrappedCommand<'i> {
                 out_line(out.text());
               }
               if let Some(ref l) = log {
-                match &out {
-                  Out::Task(line) => l.stdout_line(line),
-                  Out::Notice(line) => l.farm_line(line),
-                }
+                out.log_to(l);
               }
             });
           });
@@ -265,15 +274,12 @@ impl<'i> WrappedCommand<'i> {
           let log = log.clone();
           let handle = thread::spawn(move || {
             let reader = BufReader::new(stderr_handle);
-            stream_lines(reader, "stderr", |out| {
+            stream_lines(reader, OutputSource::Stderr, |out| {
               if !silent {
                 err_line(out.text());
               }
               if let Some(ref l) = log {
-                match &out {
-                  Out::Task(line) => l.stderr_line(line),
-                  Out::Notice(line) => l.farm_line(line),
-                }
+                out.log_to(l);
               }
             });
           });
@@ -290,7 +296,7 @@ impl<'i> WrappedCommand<'i> {
           let tx_stdout = tx.clone();
           let handle = thread::spawn(move || {
             let reader = BufReader::new(stdout_handle);
-            stream_lines(reader, "stdout", |out| {
+            stream_lines(reader, OutputSource::Stdout, |out| {
               let _ = tx_stdout.send(out);
             });
           });
@@ -301,7 +307,7 @@ impl<'i> WrappedCommand<'i> {
           let tx_stderr = tx;
           let handle = thread::spawn(move || {
             let reader = BufReader::new(stderr_handle);
-            stream_lines(reader, "stderr", |out| {
+            stream_lines(reader, OutputSource::Stderr, |out| {
               let _ = tx_stderr.send(out);
             });
           });
@@ -318,10 +324,7 @@ impl<'i> WrappedCommand<'i> {
               out_line(out.text());
             }
             if let Some(ref l) = log_recv {
-              match &out {
-                Out::Task(line) => l.stdout_line(line),
-                Out::Notice(line) => l.farm_line(line),
-              }
+              out.log_to(l);
             }
           }
         });
@@ -498,7 +501,7 @@ impl<'i> WrappedCommand<'i> {
               let mut line: Vec<u8> = pending.drain(..=pos).collect();
               line.pop(); // drop '\n'
               if line.last() == Some(&b'\r') { line.pop(); }
-              l.stdout_line(&String::from_utf8_lossy(&line));
+              l.task_line(OutputSource::Tty, &String::from_utf8_lossy(&line));
             }
             // Bound the partial line. Progress bars redraw with `\r` and no
             // newline: keep only the text after the last `\r` (what the
@@ -508,7 +511,7 @@ impl<'i> WrappedCommand<'i> {
                 pending.drain(..=pos);
               }
               if pending.len() > MAX_LINE_BYTES {
-                l.stdout_line(&String::from_utf8_lossy(&pending));
+                l.task_line(OutputSource::Tty, &String::from_utf8_lossy(&pending));
                 pending.clear();
               }
             }
@@ -522,7 +525,7 @@ impl<'i> WrappedCommand<'i> {
     if let Some(ref l) = log {
       if !pending.is_empty() {
         if pending.last() == Some(&b'\r') { pending.pop(); }
-        l.stdout_line(&String::from_utf8_lossy(&pending));
+        l.task_line(OutputSource::Tty, &String::from_utf8_lossy(&pending));
       }
     }
 
@@ -759,7 +762,8 @@ mod tests {
 
   fn collect(data: &[u8], stream: &str) -> Vec<String> {
     let mut out = Vec::new();
-    stream_lines(Cursor::new(data.to_vec()), stream, |l| out.push(l.text().to_string()));
+    let source = if stream == "stderr" { OutputSource::Stderr } else { OutputSource::Stdout };
+    stream_lines(Cursor::new(data.to_vec()), source, |l| out.push(l.text().to_string()));
     out
   }
 
@@ -798,8 +802,8 @@ mod tests {
     data.push(b'\n');
     let mut tasks = Vec::new();
     let mut notices = 0;
-    stream_lines(Cursor::new(data), "stdout", |o| match o {
-      Out::Task(s) => tasks.push(s.len()),
+    stream_lines(Cursor::new(data), OutputSource::Stdout, |o| match o {
+      Out::Task(_, s) => tasks.push(s.len()),
       Out::Notice(_) => notices += 1,
     });
     assert_eq!(tasks, vec![MAX_LINE_BYTES, MAX_LINE_BYTES, 10]);

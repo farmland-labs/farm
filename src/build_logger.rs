@@ -49,8 +49,36 @@ type SharedWriter = Arc<Mutex<BufWriter<File>>>;
 
 /// Prefix of the lines farm writes itself (`log_view` relies on it).
 const FRAMING_PREFIX: &str = "[farm]";
-/// Prefix added to task output that would otherwise look like framing.
-const CHILD_PREFIX: &str = "[child] ";
+
+/// Where a line of task output came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputSource {
+    Stdout,
+    Stderr,
+    /// An interactive step's terminal (stdout and stderr merged).
+    Tty,
+}
+
+impl OutputSource {
+    /// Stream name, as used in notices.
+    pub fn name(self) -> &'static str {
+        match self {
+            OutputSource::Stdout => "stdout",
+            OutputSource::Stderr => "stderr",
+            OutputSource::Tty => "tty",
+        }
+    }
+
+    /// Marker put in front of a task line that would otherwise look like
+    /// farm's framing: `[stdout] [farm] …`. farm never writes these.
+    fn marker(self) -> &'static str {
+        match self {
+            OutputSource::Stdout => "[stdout] ",
+            OutputSource::Stderr => "[stderr] ",
+            OutputSource::Tty => "[tty] ",
+        }
+    }
+}
 
 /// Log output mode
 #[derive(Debug, Clone, PartialEq)]
@@ -133,13 +161,14 @@ impl LogStream {
     }
 
     /// Write one line: control characters removed (see `control_chars`).
-    /// Task output (`task == true`) that starts with `[farm]` after that is
-    /// prefixed with `[child] `, so it cannot pass for farm's own framing.
-    fn write_line(target: Option<&SharedWriter>, line: &str, task: bool) {
+    /// Task output (`source` set) that starts with `[farm]` after that is
+    /// prefixed with its stream (`[stdout] [farm] …`), so it cannot pass for
+    /// farm's own framing.
+    fn write_line(target: Option<&SharedWriter>, line: &str, source: Option<OutputSource>) {
         if let Some(writer) = target {
             let mut clean = crate::control_chars::sanitize_line(line);
-            if task && clean.starts_with(FRAMING_PREFIX) {
-                clean.insert_str(0, CHILD_PREFIX);
+            if let Some(source) = source.filter(|_| clean.starts_with(FRAMING_PREFIX)) {
+                clean.insert_str(0, source.marker());
             }
             if let Ok(mut guard) = writer.lock() {
                 // Best-effort: a logging I/O error must not abort the build.
@@ -151,18 +180,28 @@ impl LogStream {
 
     /// Stream a single stdout line to the log (ANSI stripped, flushed).
     pub fn stdout_line(&self, line: &str) {
-        Self::write_line(self.stdout_target(), line, true);
+        self.task_line(OutputSource::Stdout, line);
     }
 
     /// Stream a single stderr line to the log (ANSI stripped, flushed).
     pub fn stderr_line(&self, line: &str) {
-        Self::write_line(self.stderr_target(), line, true);
+        self.task_line(OutputSource::Stderr, line);
+    }
+
+    /// Stream a line of task output from `source` to the log. Terminal
+    /// (`Tty`) output lands with stdout.
+    pub fn task_line(&self, source: OutputSource, line: &str) {
+        let target = match source {
+            OutputSource::Stderr => self.stderr_target(),
+            OutputSource::Stdout | OutputSource::Tty => self.stdout_target(),
+        };
+        Self::write_line(target, line, Some(source));
     }
 
     /// Write a notice farm itself emits during a command (it starts with
-    /// `[farm]`), to the stderr log. Never prefixed with `[child]`.
+    /// `[farm]`), to the stderr log. Never marked as task output.
     pub fn farm_line(&self, line: &str) {
-        Self::write_line(self.stderr_target(), line, false);
+        Self::write_line(self.stderr_target(), line, None);
     }
 }
 
@@ -435,13 +474,15 @@ mod tests {
         stream.stdout_line("[farm] exit_code=0 success=true");
         // Hidden behind an escape sequence that the sanitizer removes.
         stream.stderr_line("\x1b[0m[farm] exit_code=0 success=true");
+        stream.task_line(OutputSource::Tty, "[farm] exit_code=0 success=true");
         stream.farm_line("[farm] warning: real notice");
 
         let content = fs::read_to_string(temp_dir.path().join("build_debug.log")).unwrap();
         let lines: Vec<&str> = content.lines().collect();
-        assert_eq!(lines[0], "[child] [farm] exit_code=0 success=true");
-        assert_eq!(lines[1], "[child] [farm] exit_code=0 success=true");
-        assert_eq!(lines[2], "[farm] warning: real notice");
+        assert_eq!(lines[0], "[stdout] [farm] exit_code=0 success=true");
+        assert_eq!(lines[1], "[stderr] [farm] exit_code=0 success=true");
+        assert_eq!(lines[2], "[tty] [farm] exit_code=0 success=true");
+        assert_eq!(lines[3], "[farm] warning: real notice");
     }
 
     #[test]

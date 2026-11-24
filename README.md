@@ -202,7 +202,7 @@ drops the keyword. Fields:
 | `work:` + indented lines | Nothing after `work:` (same shape as multi-line `input:`/`output:`): every following indented (or blank) line, de-indented, runs as **one** script with `sh -e` — `cd` carries over, and the first failing line fails the operation. The block ends at the first unindented line. Use shell `#` comments inside it. |
 | `after: a, b` | Operations that must run first (or one per indented line). |
 | `help: <text>` | One-line description, shown in `farm plan` (`build → goal  # text`) and in shell completion. |
-| `input:` / `output:` | Glob patterns (comma-separated or one per indented line). A `!` prefix excludes: a file is selected if it matches an include and no exclude, e.g. `!firmware/**`. `!dir/` is short for `!dir/**`. A list of only excludes is an error. Note `*` does not cross `/`; use `dir/**/*` for all files below `dir`. |
+| `input:` / `output:` | Glob patterns (comma-separated or one per indented line). A `!` prefix excludes: a file is selected if it matches an include and no exclude, e.g. `!firmware/**`. `!dir/` is short for `!dir/**`. A list of only excludes is an error. Note `*` does not cross `/`; use `dir/**/*` for all files below `dir`, or the shorthand `dir/` (a trailing `/` means everything below the directory, at any depth; the root `/` alone is not expanded). |
 | `env: KEY, KEY=value` | Env that is part of the cache key (see [Target Cache](#target-cache-system)). |
 
 Farmfile comments (`//`, `#`) are whole-line only.
@@ -247,8 +247,9 @@ GREETING=hello world
 
 Precedence: `[env]` values **override** the caller's shell environment, but the
 reserved `FARM_*` variables farm injects per run (e.g. `FARM_TARGET`,
-`FARM_VARIANT`) always win. `[env]` values do **not** affect cache keys — only
-env declared via an operation's `env:` line or `[cache] env_key` does.
+`FARM_VARIANT`) always win. `[env]` values are part of every operation's
+cache key: changing one re-runs cached operations. Other variables count only
+when declared via an operation's `env:` line or `[cache] env_key`.
 
 ## Local Development Flow
 
@@ -477,10 +478,12 @@ output: target/release/myapp
 work: cargo build --release
 ```
 
-**Note:** `output:` is **not** part of the cache *key* — the key is
-`SHA256(input + command + env + variant)`. But the output **hash** is stored
-with the entry and checked on every lookup, so a deleted/changed artifact
-correctly forces a rebuild.
+**Note:** the key is `SHA256(input contents + operation + env + variant)`,
+where *operation* is the exact argument list of every step plus the
+operation's declarations (`input:`, `output:`, `after:`) and the `[env]`
+values. The output files' **hash** is not part of the key; it is stored with
+the entry and checked on every lookup, so a deleted/changed artifact correctly
+forces a rebuild.
 
 ### ⚠️ WARNING: Incomplete Input Declarations Cause False Cache Hits
 
@@ -614,10 +617,10 @@ Environment variables are sorted by name before hashing for determinism.
 │    YES                                                                   │
 │     │                                                                    │
 │     ▼                                                                    │
-│  Compute target_key = SHA256(inputs + command + env)                     │
+│  Compute target_key = SHA256(inputs + operation + env + variant)         │
 │     │                                                                    │
 │     ▼                                                                    │
-│  Lookup key in .farm/cache/goal-cache.json                               │
+│  Lookup key in .farm/cache/<ctx>/goal-cache.json                         │
 │     │                                                                    │
 │     ├── HIT  ────────────────────────────────────► SKIP (⚡ cached)       │
 │     │                                                                    │
@@ -762,10 +765,10 @@ Making `after:` automatically imply "include all outputs" would be incorrect in 
 
 | Item | Details |
 |------|---------|
-| Location | `.farm/cache/goal-cache.json` |
+| Location | `.farm/cache/<ctx>/goal-cache.json`, one index per context (branch) |
 | Format | JSON map of `target_key → CacheEntry` |
 | CacheEntry | `{ target_key, content_hash, stage_name, stage_variant, parcel_ref, vcs, created_at }` |
-| Scope | Per-workspace (not shared between machines) |
+| Scope | Per workspace and context: a branch never uses entries another branch wrote (not shared between machines) |
 
 ### Cache Commands
 

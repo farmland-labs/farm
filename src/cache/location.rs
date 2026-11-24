@@ -1,32 +1,54 @@
 //! SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Where the cache index lives.
+//! Where the cache index lives: `.farm/cache/<context>/`.
 //!
-//! By default the index is `.farm/cache/` inside the workspace. A tool that
-//! builds different branches, or different repositories, in one workspace
-//! sets `FARM_CACHE_DIR` to keep a separate index per branch outside it
-//! (farm-buddy does). A `.env` file cannot set it.
+//! The index is kept per farm context, i.e. per branch (see `context`). A
+//! workspace that builds several branches one after another (a reused CI
+//! clone, a developer switching branches) therefore never matches an entry
+//! written by another branch: outputs that another branch left on disk do
+//! not hash to this branch's entries, so the operation runs again.
 
 use std::path::{Path, PathBuf};
 
-/// Environment variable naming the cache directory.
-pub const CACHE_DIR_ENV: &str = "FARM_CACHE_DIR";
+use crate::vendor::protocol::{fs_guard, ident};
 
-/// The cache directory for the `.farm` directory `farm_dir`: `$FARM_CACHE_DIR`
-/// when set (absolute path, created `0700`, never a symlink), otherwise
-/// `farm_dir/cache`.
-pub fn cache_dir(farm_dir: &Path) -> Result<PathBuf, String> {
-    let Some(value) = std::env::var_os(CACHE_DIR_ENV).filter(|v| !v.is_empty()) else {
-        return Ok(farm_dir.join("cache"));
-    };
-    let dir = PathBuf::from(value);
-    if !dir.is_absolute() {
-        return Err(format!("{CACHE_DIR_ENV} must be an absolute path"));
+/// Cache directory for context `ctx` below the `.farm` directory
+/// `farm_dir`. The context name is validated, and the path may not pass
+/// through a symlink. Not created here (`CacheStore::new` does).
+pub fn cache_dir(farm_dir: &Path, ctx: &str) -> Result<PathBuf, String> {
+    ident::validate_ctx_name(ctx).map_err(|e| e.to_string())?;
+    let rel = Path::new("cache").join(ctx);
+    if farm_dir.symlink_metadata().is_err() {
+        // No `.farm` yet: nothing to read, nothing to escape through.
+        return Ok(farm_dir.join(rel));
     }
-    if dir.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err(format!("{CACHE_DIR_ENV} is a symlink; farm refuses to use it"));
+    fs_guard::contained_join(farm_dir, &rel).map_err(|e| format!("cache directory refused: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_directory_per_context() {
+        let ws = tempfile::tempdir().unwrap();
+        let farm = ws.path().join(".farm");
+        std::fs::create_dir(&farm).unwrap();
+        let main = cache_dir(&farm, "main").unwrap();
+        let feature = cache_dir(&farm, "feature_x").unwrap();
+        assert_ne!(main, feature);
+        assert!(main.ends_with("cache/main"));
+        assert!(cache_dir(&farm, "../x").is_err());
     }
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {CACHE_DIR_ENV}: {e}"))?;
-    crate::private_fs::restrict_dir(&dir).map_err(|e| format!("cannot restrict {CACHE_DIR_ENV}: {e}"))?;
-    Ok(dir)
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_context_cache_is_refused() {
+        let ws = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let farm = ws.path().join(".farm");
+        std::fs::create_dir_all(farm.join("cache")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), farm.join("cache/main")).unwrap();
+        assert!(cache_dir(&farm, "main").is_err());
+    }
 }
