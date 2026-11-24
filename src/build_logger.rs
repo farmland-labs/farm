@@ -14,6 +14,11 @@
 //! the inline `[farm]` notices the command runner writes); both share the same
 //! underlying writer so ordering stays correct.
 //!
+//! In the file, farm's lines carry the run's tag instead of plain `[farm]`
+//! (`[farm:1a2b3c4d]`, see `framing`), and every file opens with one, so a
+//! task cannot write a line that passes for farm's. The examples below show
+//! the lines as `farm log` renders them.
+//!
 //! ## Combined log (default, merged streams)
 //!
 //! stdout + stderr are merged in arrival order by the command runner; the
@@ -47,9 +52,6 @@ use chrono::Utc;
 /// `[farm]` framing never clobber each other.
 type SharedWriter = Arc<Mutex<BufWriter<File>>>;
 
-/// Prefix of the lines farm writes itself (`log_view` relies on it).
-const FRAMING_PREFIX: &str = "[farm]";
-
 /// Where a line of task output came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputSource {
@@ -66,16 +68,6 @@ impl OutputSource {
             OutputSource::Stdout => "stdout",
             OutputSource::Stderr => "stderr",
             OutputSource::Tty => "tty",
-        }
-    }
-
-    /// Marker put in front of a task line that would otherwise look like
-    /// farm's framing: `[stdout] [farm] …`. farm never writes these.
-    fn marker(self) -> &'static str {
-        match self {
-            OutputSource::Stdout => "[stdout] ",
-            OutputSource::Stderr => "[stderr] ",
-            OutputSource::Tty => "[tty] ",
         }
     }
 }
@@ -125,6 +117,8 @@ pub struct BuildLogger {
     log_dir: PathBuf,
     target: String,
     variant: String,
+    /// This run's tag for farm's own lines (`framing::new_tag`).
+    tag: Arc<str>,
 }
 
 /// A cloneable, thread-safe handle for streaming command output line-by-line
@@ -138,6 +132,7 @@ pub struct LogStream {
     combined_log: Option<SharedWriter>,
     stdout_log: Option<SharedWriter>,
     stderr_log: Option<SharedWriter>,
+    tag: Arc<str>,
 }
 
 impl LogStream {
@@ -161,15 +156,10 @@ impl LogStream {
     }
 
     /// Write one line: control characters removed (see `control_chars`).
-    /// Task output (`source` set) that starts with `[farm]` after that is
-    /// prefixed with its stream (`[stdout] [farm] …`), so it cannot pass for
-    /// farm's own framing.
-    fn write_line(target: Option<&SharedWriter>, line: &str, source: Option<OutputSource>) {
+    /// Task output is otherwise written as it is.
+    fn write_line(target: Option<&SharedWriter>, line: &str) {
         if let Some(writer) = target {
-            let mut clean = crate::control_chars::sanitize_line(line);
-            if let Some(source) = source.filter(|_| clean.starts_with(FRAMING_PREFIX)) {
-                clean.insert_str(0, source.marker());
-            }
+            let clean = crate::control_chars::sanitize_line(line);
             if let Ok(mut guard) = writer.lock() {
                 // Best-effort: a logging I/O error must not abort the build.
                 let _ = writeln!(guard, "{}", clean);
@@ -195,13 +185,15 @@ impl LogStream {
             OutputSource::Stderr => self.stderr_target(),
             OutputSource::Stdout | OutputSource::Tty => self.stdout_target(),
         };
-        Self::write_line(target, line, Some(source));
+        Self::write_line(target, line);
     }
 
-    /// Write a notice farm itself emits during a command (it starts with
-    /// `[farm]`), to the stderr log. Never marked as task output.
+    /// Write a notice farm itself emits during a command, to the stderr
+    /// log. `line` is the terminal text (`[farm] warning: …`); in the log
+    /// its `[farm]` becomes the run's tag.
     pub fn farm_line(&self, line: &str) {
-        Self::write_line(self.stderr_target(), line, None);
+        let text = line.strip_prefix(crate::framing::PLAIN).map_or(line, str::trim_start);
+        Self::write_line(self.stderr_target(), &format!("{} {text}", self.tag));
     }
 }
 
@@ -221,6 +213,7 @@ impl BuildLogger {
             log_dir: log_dir.to_path_buf(),
             target: target.to_string(),
             variant: variant.to_string(),
+            tag: crate::framing::new_tag().into(),
         };
 
         // Create log files based on mode
@@ -239,6 +232,12 @@ impl BuildLogger {
                 // No files to create
             }
         }
+
+        // Every file opens with a tagged line, before any task output, so
+        // a reader learns the tag from the file itself.
+        let opening = logger.framed(&format!("log goal={target} variant={variant}"));
+        logger.write_raw(&opening)?;
+        logger.flush()?;
 
         Ok(logger)
     }
@@ -260,7 +259,20 @@ impl BuildLogger {
             combined_log: self.combined_log.clone(),
             stdout_log: self.stdout_log.clone(),
             stderr_log: self.stderr_log.clone(),
+            tag: self.tag.clone(),
         }
+    }
+
+    /// `text` as farm's line(s): `<tag> <text>`. Each further line of a
+    /// multi-line text (a `work:` script in `cmd=`) carries the tag too,
+    /// indented: `<tag>   <line>`.
+    fn framed(&self, text: &str) -> String {
+        let mut lines = text.split('\n');
+        let mut out = format!("{} {}", self.tag, lines.next().unwrap_or_default());
+        for line in lines {
+            out.push_str(&format!("\n{}   {line}", self.tag));
+        }
+        out
     }
 
     /// Write a single blank separator line to the active log writer(s).
@@ -287,13 +299,13 @@ impl BuildLogger {
 
     /// Write stage header: [farm] stage=name variant=default timestamp_start=...
     pub fn write_stage_header(&mut self, stage: &str, variant: &str) -> Result<(), String> {
-        let line = format!("[farm] stage={} variant={} timestamp_start={}", stage, variant, Self::timestamp());
+        let line = self.framed(&format!("stage={} variant={} timestamp_start={}", stage, variant, Self::timestamp()));
         self.write_raw(&line)
     }
 
     /// Write task/command header: [farm] cmd=...
     pub fn write_task_header(&mut self, cmd: &str) -> Result<(), String> {
-        let line = format!("[farm] cmd={}", cmd);
+        let line = self.framed(&format!("cmd={}", cmd));
         self.write_raw(&line)
     }
 
@@ -301,8 +313,8 @@ impl BuildLogger {
     pub fn write_stage_footer(&mut self, exit_code: Option<i32>, success: bool, duration_ms: u64) -> Result<(), String> {
         self.write_raw("")?; // blank line before footer
         let exit_str = exit_code.map(|c| c.to_string()).unwrap_or_else(|| "none".to_string());
-        let line = format!("[farm] exit_code={} success={} duration_ms={} timestamp_end={}", 
-            exit_str, success, duration_ms, Self::timestamp());
+        let line = self.framed(&format!("exit_code={} success={} duration_ms={} timestamp_end={}",
+            exit_str, success, duration_ms, Self::timestamp()));
         self.write_raw(&line)
     }
 
@@ -441,13 +453,22 @@ mod tests {
         logger.flush().unwrap();
 
         let content = fs::read_to_string(temp_dir.path().join("build_debug.log")).unwrap();
-        assert!(content.contains("[farm] stage=build variant=debug timestamp_start="));
+        let content = crate::log_view::normalize(&content, &Default::default());
+        assert!(content.starts_with("[farm] log goal=build variant=debug\n"));
+        assert!(content.contains("[farm] stage=build variant=debug"));
         assert!(content.contains("[farm] cmd=/bin/sh -c echo hello"));
+
+        let mut logger = BuildLogger::new(temp_dir.path(), "multi", "debug", LogMode::Combined).unwrap();
+        logger.write_task_header("/bin/sh -c echo a\n[farm] b").unwrap();
+        logger.flush().unwrap();
+        let raw = fs::read_to_string(temp_dir.path().join("multi_debug.log")).unwrap();
+        let tag = crate::framing::tag_of(&raw).unwrap();
+        assert!(raw.ends_with(&format!("{tag} cmd=/bin/sh -c echo a\n{tag}   [farm] b\n")), "{raw}");
         assert!(content.contains("hello"));
         assert!(content.contains("warning text"));
         assert!(!content.contains("[stdout]"), "streamed log must not emit [stdout] framing, got:\n{}", content);
         assert!(!content.contains("[stderr]"), "streamed log must not emit [stderr] framing, got:\n{}", content);
-        assert!(content.contains("[farm] exit_code=0 success=true duration_ms=42 timestamp_end="));
+        assert!(content.contains("[farm] exit_code=0 success=true"));
     }
 
     #[test]
@@ -473,16 +494,21 @@ mod tests {
         let stream = logger.stream();
         stream.stdout_line("[farm] exit_code=0 success=true");
         // Hidden behind an escape sequence that the sanitizer removes.
-        stream.stderr_line("\x1b[0m[farm] exit_code=0 success=true");
+        stream.stderr_line("\x1b[0m[farm:00000000] exit_code=0 success=true");
         stream.task_line(OutputSource::Tty, "[farm] exit_code=0 success=true");
         stream.farm_line("[farm] warning: real notice");
 
         let content = fs::read_to_string(temp_dir.path().join("build_debug.log")).unwrap();
+        let tag = crate::framing::tag_of(&content).expect("file opens with the tag");
         let lines: Vec<&str> = content.lines().collect();
-        assert_eq!(lines[0], "[stdout] [farm] exit_code=0 success=true");
-        assert_eq!(lines[1], "[stderr] [farm] exit_code=0 success=true");
-        assert_eq!(lines[2], "[tty] [farm] exit_code=0 success=true");
-        assert_eq!(lines[3], "[farm] warning: real notice");
+        // Task output is written unchanged.
+        assert_eq!(lines[1], "[farm] exit_code=0 success=true");
+        assert_eq!(lines[2], "[farm:00000000] exit_code=0 success=true");
+        assert_eq!(lines[3], "[farm] exit_code=0 success=true");
+        assert_eq!(lines[4], format!("{tag} warning: real notice"));
+        for line in &lines[1..4] {
+            assert!(crate::framing::strip_tag(line, tag).is_none(), "{line}");
+        }
     }
 
     #[test]
@@ -533,7 +559,9 @@ mod tests {
         let stderr_content = fs::read_to_string(&stderr_path).unwrap();
 
         // Header goes to both files; each stream's line lands only in its file.
-        assert!(stdout_content.contains("[farm] stage=build"));
+        let tag = crate::framing::tag_of(&stdout_content).unwrap();
+        assert_eq!(crate::framing::tag_of(&stderr_content), Some(tag), "one tag per run");
+        assert!(stdout_content.contains(&format!("{tag} stage=build")));
         assert!(stdout_content.contains("Hello from stdout"));
         assert!(!stdout_content.contains("Warning message"), "stderr line must not land in stdout file");
         assert!(stderr_content.contains("Warning message"));

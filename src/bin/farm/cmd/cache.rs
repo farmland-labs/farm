@@ -280,7 +280,7 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
             let entries = store.list_entries();
             
             // Get cache file size
-            let cache_file = cache_dir.join("goal-cache.json");
+            let cache_file = cache_dir.join("index.json");
             let cache_size = std::fs::metadata(&cache_file)
                 .map(|m| m.len())
                 .unwrap_or(0);

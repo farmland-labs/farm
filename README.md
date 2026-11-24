@@ -278,6 +278,12 @@ Output is **streamed into the log file line-by-line** as it arrives, so a build
 in progress can be followed live. The on-disk log is plain text (ANSI colors
 stripped); colors still show live on the console.
 
+farm's own lines in the file carry a tag that is new for every run,
+`[farm:1a2b3c4d] stage=build …`, and the file's first line names it. Step
+output is written unchanged; a step cannot know the tag, so its output never
+passes for farm's. `farm log` shows farm's lines as `[farm] …`, and puts a
+note before any step line that only looks like one.
+
 Run history is bounded automatically: the last 5 runs per goal and variant are
 kept, anything older than 7 days is discarded, and the most recent *failure*
 always survives — the run you most likely want to read is the one plain
@@ -308,7 +314,7 @@ goal, status and time. `farm replay` accepts the same run forms.
 Diffs are normalized first: timestamps, durations, run directory names and
 progress-bar redraws are stripped, so what remains is what actually changed
 between two runs. `--raw` shows the log exactly as stored, and `--only-output`
-drops farm's own `[farm]` framing lines.
+drops farm's own lines (those with the run's tag).
 
 ### Replay a Build
 
@@ -620,7 +626,7 @@ Environment variables are sorted by name before hashing for determinism.
 │  Compute target_key = SHA256(inputs + operation + env + variant)         │
 │     │                                                                    │
 │     ▼                                                                    │
-│  Lookup key in .farm/cache/<ctx>/goal-cache.json                         │
+│  Lookup key in .farm/cache/<ctx>/index.json                              │
 │     │                                                                    │
 │     ├── HIT  ────────────────────────────────────► SKIP (⚡ cached)       │
 │     │                                                                    │
@@ -765,7 +771,7 @@ Making `after:` automatically imply "include all outputs" would be incorrect in 
 
 | Item | Details |
 |------|---------|
-| Location | `.farm/cache/<ctx>/goal-cache.json`, one index per context (branch) |
+| Location | `.farm/cache/<ctx>/index.json`, one index per context (branch) |
 | Format | JSON map of `target_key → CacheEntry` |
 | CacheEntry | `{ target_key, content_hash, stage_name, stage_variant, parcel_ref, vcs, created_at }` |
 | Scope | Per workspace and context: a branch never uses entries another branch wrote (not shared between machines) |

@@ -54,6 +54,7 @@ pub mod cmd;
 pub mod lifecycle;
 pub mod console;
 pub mod control_chars;
+pub mod framing;
 pub mod env;
 pub mod env_capture;
 pub mod dotenv;

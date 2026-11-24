@@ -120,9 +120,13 @@ directory.
   your clipboard or hide lines when you read it. `farm log` removes them
   again when it prints, in case a log file was edited; `farm log --raw`
   prints the file as it is.
-- **A step cannot fake `farm`'s own lines.** A line of step output that
-  starts with `[farm]` is written with the stream it came from in front
-  (`[stdout] [farm] …`, `[stderr] [farm] …`, `[tty] [farm] …`).
+- **A step cannot fake `farm`'s own lines.** `farm` marks its lines in
+  the log with a random tag that is new for every run (`[farm:1a2b3c4d]`)
+  and is not given to the steps. Step output is written unchanged; a line
+  that starts with `[farm]` but lacks the tag is shown by `farm log` as
+  step output, with a note before it. A step that reads the log file
+  while it is written can learn the tag, but such a step could also edit
+  the file.
 - **Very long lines are split.** A line longer than 64 KiB is written in
   pieces, so output without line breaks cannot exhaust memory.
 

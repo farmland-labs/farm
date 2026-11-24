@@ -49,7 +49,7 @@ impl TestWorkspace {
         let cache_dir = self.path().join(".farm/cache/_main");
         fs::create_dir_all(&cache_dir).expect("create cache dir");
         
-        let cache_file = cache_dir.join("goal-cache.json");
+        let cache_file = cache_dir.join("index.json");
         
         // Read existing or create new
         let mut metadata: serde_json::Value = if cache_file.exists() {

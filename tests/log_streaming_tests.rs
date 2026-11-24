@@ -98,7 +98,8 @@ work: printf 'line1\nline2\nline3\n'
     // Streamed merged output carries no per-stream framing, but keeps the
     // surrounding [farm] header/footer.
     assert!(!log.contains("[stdout]"), "merged log must not be framed:\n{log}");
-    assert!(log.contains("[farm] stage=greet"), "missing stage header:\n{log}");
+    let tag = farm::framing::tag_of(&log).expect("log opens with the run's tag");
+    assert!(log.contains(&format!("{tag} stage=greet")), "missing stage header:\n{log}");
     assert!(log.contains("exit_code=0 success=true"), "missing footer:\n{log}");
 }
 

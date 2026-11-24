@@ -221,16 +221,16 @@ impl CacheMetadata {
     }
 }
 
-/// Largest `goal-cache.json` farm will read. A bigger file is treated like
+/// Largest `index.json` farm will read. A bigger file is treated like
 /// a corrupt one: moved aside, and the cache starts empty.
 pub const MAX_CACHE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Most entries kept in `goal-cache.json`. On save, invalidated entries go
+/// Most entries kept in `index.json`. On save, invalidated entries go
 /// first, then the oldest.
 pub const MAX_CACHE_ENTRIES: usize = 10_000;
 
-/// Read `goal-cache.json`. A file that is too large or does not parse is
-/// moved aside (`goal-cache.json.corrupt-<timestamp>`) with a warning, and
+/// Read `index.json`. A file that is too large or does not parse is
+/// moved aside (`index.json.corrupt-<timestamp>`) with a warning, and
 /// the cache starts empty: a damaged cache file costs cache hits, never the
 /// build.
 fn load_metadata(cache_file: &Path) -> CacheMetadata {
@@ -285,7 +285,7 @@ impl CacheStore {
         fs::create_dir_all(cache_dir)
             .map_err(|e| format!("Failed to create cache directory: {}", e))?;
         
-        let cache_file = cache_dir.join("goal-cache.json");
+        let cache_file = cache_dir.join("index.json");
         
         // Load existing cache or create new
         let metadata = load_metadata(&cache_file);
@@ -434,13 +434,13 @@ mod tests {
     #[test]
     fn corrupt_cache_file_is_moved_aside_not_fatal() {
         let temp = TempDir::new().unwrap();
-        fs::write(temp.path().join("goal-cache.json"), "{ not json").unwrap();
+        fs::write(temp.path().join("index.json"), "{ not json").unwrap();
         let store = CacheStore::new(temp.path()).expect("corrupt cache must not block the build");
         assert!(store.is_empty());
         let moved = fs::read_dir(temp.path())
             .unwrap()
             .filter_map(|e| e.ok())
-            .any(|e| e.file_name().to_string_lossy().starts_with("goal-cache.json.corrupt-"));
+            .any(|e| e.file_name().to_string_lossy().starts_with("index.json.corrupt-"));
         assert!(moved);
     }
 
