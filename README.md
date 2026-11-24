@@ -282,7 +282,9 @@ farm's own lines in the file carry a tag that is new for every run,
 `[farm:1a2b3c4d] stage=build …`, and the file's first line names it. Step
 output is written unchanged; a step cannot know the tag, so its output never
 passes for farm's. `farm log` shows farm's lines as `[farm] …`, and puts a
-note before any step line that only looks like one.
+note before any step line that only looks like one. The tag is a reading
+aid, not a security boundary. It is only written to the log file;
+farm's console output is unchanged.
 
 Run history is bounded automatically: the last 5 runs per goal and variant are
 kept, anything older than 7 days is discarded, and the most recent *failure*
