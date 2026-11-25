@@ -201,7 +201,7 @@ drops the keyword. Fields:
 | `work: <cmd>` | One shell command. Repeatable; each `work:` runs in its own shell, in order. Indented lines below it are folded into the command (joined with a space). |
 | `work:` + indented lines | Nothing after `work:` (same shape as multi-line `input:`/`output:`): every following indented (or blank) line, de-indented, runs as **one** script with `sh -e` — `cd` carries over, and the first failing line fails the operation. The block ends at the first unindented line. Use shell `#` comments inside it. |
 | `after: a, b` | Operations that must run first (or one per indented line). |
-| `help: <text>` | One-line description, shown in `farm plan` (`build → goal  # text`) and in shell completion. |
+| `help: <text>` | One-line description, shown in `farm plan` (`goal -> operation  # text`) and in shell completion. |
 | `input:` / `output:` | Glob patterns (comma-separated or one per indented line). A `!` prefix excludes: a file is selected if it matches an include and no exclude, e.g. `!firmware/**`. `!dir/` is short for `!dir/**`. A list of only excludes is an error. Note `*` does not cross `/`; use `dir/**/*` for all files below `dir`, or the shorthand `dir/` (a trailing `/` means everything below the directory, at any depth; the root `/` alone is not expanded). |
 | `env: KEY, KEY=value` | Env that is part of the cache key (see [Target Cache](#target-cache-system)). |
 

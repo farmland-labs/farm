@@ -5,7 +5,11 @@
 version = 2
 # Yanked crates are refused as well as crates with an advisory.
 yanked = "deny"
-ignore = []
+ignore = [
+    # TODO: move off `chrono` (timestamps in the cache index, run manifests
+    # and log headers) to a maintained date-time crate, then drop this.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; no known vulnerability" },
+]
 
 [licenses]
 version = 2

@@ -105,13 +105,11 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
                     None => String::new(),
                 };
 
-                // Print operation with goal indicator if applicable (bold)
+                // `goal -> operation`, or just the goal when both share a name (bold)
                 if let Some(goal_name) = goals_by_operation.get(stage.label.as_str()) {
-                    if use_colors {
-                        println!("  {}. {} → {} (depends: {}){}", i + 1, stage.label, goal_name.yellow().bold(), depends_str, help_str);
-                    } else {
-                        println!("  {}. {} → {} (depends: {}){}", i + 1, stage.label, goal_name, depends_str, help_str);
-                    }
+                    let goal = if use_colors { goal_name.yellow().bold().to_string() } else { goal_name.to_string() };
+                    let op = if *goal_name == stage.label { String::new() } else { format!(" -> {}", stage.label) };
+                    println!("  {}. {}{} (depends: {}){}", i + 1, goal, op, depends_str, help_str);
                 } else {
                     println!("  {}. {} (depends: {}){}", i + 1, stage.label, depends_str, help_str);
                 }

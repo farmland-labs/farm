@@ -6,8 +6,10 @@
 //! Could use something like petgraph crate for dependency resolution
 //! Validates that there are no circular dependencies
 
+mod tree;
+
 use std::collections::HashMap;
-use petgraph::graph::{DiGraph, NodeIndex};
+use petgraph::graph::DiGraph;
 use crate::vendor::parse::CacheConfig;
 pub use crate::{env::CapturedEnv, stage::Stage, task::{Task as RuntimeTask, Exec}};
 
@@ -240,239 +242,22 @@ impl Plan {
         debug!("=== End Graph Debug Dump ===");
     }
 
-    /// `  # <help>` suffix for an operation with a `help:` line, empty otherwise.
-    fn help_suffix(&self, label: &str, use_colors: bool) -> String {
-        use colored::*;
-        match self.stages.iter().find(|s| s.label == label).and_then(|s| s.help.as_deref()) {
-            Some(help) if use_colors => format!("  {}", format!("# {help}").dimmed()),
-            Some(help) => format!("  # {help}"),
-            None => String::new(),
-        }
-    }
-
     /// Pretty print the plan graph in a tree-like format
     pub fn pretty_print_graph(&self) -> String {
         self.pretty_print_graph_colored(false)
     }
-    
+
     /// Pretty print the plan graph in a tree-like format with optional colors
     pub fn pretty_print_graph_colored(&self, use_colors: bool) -> String {
-        use std::collections::HashSet;
-        
-        let mut output = String::new();
-        output.push_str("📋 Plan Dependency Graph:\n");
-        
-        // Find root nodes (nodes with no incoming edges)
-        let mut roots = Vec::new();
-        for node_idx in self.graph.node_indices() {
-            let has_incoming = self.graph
-                .neighbors_directed(node_idx, petgraph::Direction::Incoming)
-                .next()
-                .is_some();
-            
-            if !has_incoming {
-                roots.push(node_idx);
-            }
-        }
-        
-        if roots.is_empty() {
-            output.push_str("  (empty graph)\n");
-            return output;
-        }
-        
-        // Print tree starting from roots
-        let mut visited = HashSet::new();
-        for (i, root) in roots.iter().enumerate() {
-            let is_last_root = i == roots.len() - 1;
-            let root_connector = if is_last_root { 
-                "└─ " 
-            } else { 
-                "├─ " 
-            };
-            let root_child_prefix = if is_last_root { 
-                "   " 
-            } else { 
-                "│  " 
-            };
-            
-            self.print_node_tree_with_prefix_colored(&mut output, *root, root_connector, root_child_prefix, &mut visited, use_colors);
-        }
-        
-        output
-    }
-    
-    fn print_node_tree_with_prefix_colored(&self, output: &mut String, node_idx: NodeIndex, prefix: &str, child_prefix: &str, visited: &mut std::collections::HashSet<NodeIndex>, use_colors: bool) {
-        use colored::*;
-        if visited.contains(&node_idx) {
-            return;
-        }
-        visited.insert(node_idx);
-        
-        let node_name = &self.graph[node_idx];
-        
-        // Show goal name if this operation has a mapped goal (bold)
-        let goal_suffix = self.goals_by_operation.get(node_name)
-            .map(|goal| {
-                if use_colors {
-                    format!(" → {}", goal.yellow().bold())
-                } else {
-                    format!(" → {}", goal)
-                }
-            })
-            .unwrap_or_default();
-
-        let help_suffix = self.help_suffix(node_name, use_colors);
-
-        output.push_str(&format!("{}{}{}{}\n", prefix, node_name, goal_suffix, help_suffix));
-        
-        // Print children (nodes that depend on this one)
-        let children: Vec<_> = self.graph
-            .neighbors_directed(node_idx, petgraph::Direction::Outgoing)
-            .collect();
-        
-        for (i, child) in children.iter().enumerate() {
-            let is_last = i == children.len() - 1;
-            let child_connector = if is_last { "└─ " } else { "├─ " };
-            let child_child_prefix = if is_last { 
-                format!("{}   ", child_prefix)
-            } else { 
-                format!("{}│  ", child_prefix)
-            };
-            
-            self.print_node_tree_with_prefix_colored(
-                output, 
-                *child, 
-                &format!("{}{}", child_prefix, child_connector),
-                &child_child_prefix,
-                visited,
-                use_colors
-            );
-        }
+        format!("📋 Plan Dependency Graph:\n{}", self.render_tree(false, use_colors))
     }
 
     pub fn pretty_print_graph_verbose(&self) -> String {
         self.pretty_print_graph_verbose_colored(true) // verbose always uses colors when available
     }
-    
-    pub fn pretty_print_graph_verbose_colored(&self, use_colors: bool) -> String {
-        use std::collections::HashSet;
-        
-        let mut output = String::new();
-        output.push_str("📋 Plan Dependency Graph (verbose):\n");
-        
-        // Find root nodes (nodes with no incoming edges)
-        let mut roots = Vec::new();
-        for node_idx in self.graph.node_indices() {
-            let has_incoming = self.graph
-                .neighbors_directed(node_idx, petgraph::Direction::Incoming)
-                .next()
-                .is_some();
-            
-            if !has_incoming {
-                roots.push(node_idx);
-            }
-        }
-        
-        if roots.is_empty() {
-            output.push_str("  (empty graph)\n");
-            return output;
-        }
-        
-        // Print tree starting from roots
-        let mut visited = HashSet::new();
-        for (i, root) in roots.iter().enumerate() {
-            let is_last_root = i == roots.len() - 1;
-            let root_connector = if is_last_root { 
-                "└─ " 
-            } else { 
-                "├─ " 
-            };
-            let root_child_prefix = if is_last_root { 
-                "   " 
-            } else { 
-                "│  " 
-            };
-            
-            self.print_node_tree_verbose_with_prefix_colored(&mut output, *root, root_connector, root_child_prefix, &mut visited, use_colors);
-        }
-        
-        output
-    }
-    
-    fn print_node_tree_verbose_with_prefix_colored(&self, output: &mut String, node_idx: NodeIndex, prefix: &str, child_prefix: &str, visited: &mut std::collections::HashSet<NodeIndex>, use_colors: bool) {
-        use colored::*;
-        
-        if visited.contains(&node_idx) {
-            return;
-        }
-        visited.insert(node_idx);
-        
-        let node_name = &self.graph[node_idx];
-        
-        // Find stage info for this node
-        let stage = self.stages.iter()
-            .find(|s| s.label == *node_name);
-        
-        // Show goal name if this operation has a mapped goal (bold)
-        let goal_suffix = self.goals_by_operation.get(node_name)
-            .map(|goal| {
-                if use_colors {
-                    format!(" → {}", goal.bold())
-                } else {
-                    format!(" → {}", goal)
-                }
-            })
-            .unwrap_or_default();
-        
-        let task_count = stage
-            .map(|s| s.tasks.len())
-            .unwrap_or(0);
-        
-        let help_suffix = self.help_suffix(node_name, use_colors);
 
-        // Print stage header with task count
-        output.push_str(&format!("{}{}{}  [{} tasks]{}\n", prefix, node_name, goal_suffix, task_count, help_suffix));
-        
-        // Print tasks for this stage (with proper tree prefix)
-        if let Some(stage) = stage {
-            for task in stage.tasks.iter() {
-                let task_prefix = format!("{}│    ", child_prefix);
-                let task_cmd = task.label();
-                output.push_str(&format!("{}{}\n", task_prefix, task_cmd));
-            }
-        }
-        
-        // Print children (nodes that depend on this one)
-        let children: Vec<_> = self.graph
-            .neighbors_directed(node_idx, petgraph::Direction::Outgoing)
-            .collect();
-        
-        // Add connecting line to maintain tree structure if there were tasks above AND there are children
-        if let Some(stage) = stage {
-            if !stage.tasks.is_empty() && !children.is_empty() {
-                // Show proper vertical line continuation before children
-                output.push_str(&format!("{}│\n", child_prefix));
-            }
-        }
-        
-        for (i, child) in children.iter().enumerate() {
-            let is_last = i == children.len() - 1;
-            let child_connector = if is_last { "└─ " } else { "├─ " };
-            let child_child_prefix = if is_last { 
-                format!("{}   ", child_prefix)
-            } else { 
-                format!("{}│  ", child_prefix)
-            };
-            
-            self.print_node_tree_verbose_with_prefix_colored(
-                output, 
-                *child, 
-                &format!("{}{}", child_prefix, child_connector),
-                &child_child_prefix,
-                visited,
-                use_colors
-            );
-        }
+    pub fn pretty_print_graph_verbose_colored(&self, use_colors: bool) -> String {
+        format!("📋 Plan Dependency Graph (verbose):\n{}", self.render_tree(true, use_colors))
     }
 
 }
