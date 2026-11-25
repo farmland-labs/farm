@@ -29,6 +29,23 @@ confidence-threshold = 0.9
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# farm makes no network connections: no HTTP, TLS or socket client may
+# enter the tree, not even through a dependency.
+deny = [
+    { crate = "reqwest" },
+    { crate = "hyper" },
+    { crate = "ureq" },
+    { crate = "curl" },
+    { crate = "isahc" },
+    { crate = "attohttpc" },
+    { crate = "surf" },
+    { crate = "h2" },
+    { crate = "rustls" },
+    { crate = "native-tls" },
+    { crate = "openssl" },
+    { crate = "tokio" },
+    { crate = "async-std" },
+]
 
 [sources]
 # crates.io only: no other registry, no git dependencies.

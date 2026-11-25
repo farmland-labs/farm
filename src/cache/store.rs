@@ -187,6 +187,9 @@ pub struct CacheEntry {
     pub content_hash: Option<String>,
     /// Optional parcel reference for retrieving outputs
     pub parcel_ref: Option<String>,
+    /// How long the run that wrote this entry took; the time a skip saves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
     /// Stage name for human-readable identification
     #[serde(default)]
     pub stage_name: Option<String>,
@@ -465,6 +468,7 @@ mod tests {
             target_key: key.to_string(),
             content_hash: Some(format!("hash-{}", key)),
             parcel_ref: Some(format!("parcel://{}", key)),
+            duration_ms: None,
             stage_name: Some(format!("stage-{}", key)),
             stage_variant: Some("default".to_string()),
             created_at: Utc::now(),

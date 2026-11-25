@@ -158,8 +158,11 @@ shell, but processes it started may keep running.
 
 `farm`s cache decides whether a goal can be skipped; it never downloads,
 unpacks or restores build outputs. A goal is skipped only when its
-inputs hash to a known key and its declared outputs still exist on
-disk and match their recorded hashes. Hashes are full SHA-256.
+inputs hash to a known key and, if it declares outputs, those outputs
+still exist on disk and match their recorded hashes. A goal that
+declares inputs but no outputs is skipped only when it already
+succeeded with exactly these inputs; a failed run is never recorded.
+Hashes are full SHA-256.
 
 The key covers the content of the declared inputs, the exact command
 of every step, the operation's definition (inputs, outputs,

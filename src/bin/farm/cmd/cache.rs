@@ -88,8 +88,8 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
             
             // Print header - key width depends on format
             let key_width = if long_format { 64 } else { 12 };
-            println!("  {:<width$}   {:<20}   {:>8}   {:>8}   STATUS", "TARGET KEY", "OPERATION", "AGE", "DURATION", width = key_width);
-            println!("  {}   {}   {}   {}   {}", "-".repeat(key_width), "-".repeat(20), "-".repeat(8), "-".repeat(8), "-".repeat(10));
+            println!("  {:<width$}   {:<20}   IO   {:>8}   {:>8}   STATUS", "TARGET KEY", "OPERATION", "AGE", "DURATION", width = key_width);
+            println!("  {}   {}   --   {}   {}   {}", "-".repeat(key_width), "-".repeat(20), "-".repeat(8), "-".repeat(8), "-".repeat(10));
             
             for entry in entries {
                 let age = chrono::Utc::now().signed_duration_since(entry.created_at);
@@ -108,13 +108,7 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                     _ => "-".to_string(),
                 };
                 
-                // Parse duration from content_hash (format: "stage:duration_ms")
-                let duration_str = entry.content_hash.as_deref().unwrap_or_default()
-                    .split(':')
-                    .next_back()
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .map(|ms| format!("{}ms", ms))
-                    .unwrap_or_else(|| "-".to_string());
+                let duration_str = entry.duration_ms.map_or_else(|| "-".to_string(), |ms| format!("{}ms", ms));
                 
                 // Show short (12 char) or full key based on format
                 let display_key = if long_format {
@@ -131,12 +125,13 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                     "✓ valid"
                 };
                 
-                println!("  {:<width$}   {:<20}   {:>8}   {:>8}   {}", display_key, op_info, age_str, duration_str, status, width = key_width);
+                println!("  {:<width$}   {:<20}   {}   {:>8}   {:>8}   {}", display_key, op_info, io_flags(&entry), age_str, duration_str, status, width = key_width);
             }
             println!();
             if !long_format {
                 println!("Use `farm cache list --format=long` to see full target keys");
             }
+            println!("IO: io = outputs cached, i- = no outputs, skipped while inputs are unchanged");
             println!("Use `farm cache get <key>` to view an entry, `farm cache remove <key>` to remove");
         }
         
@@ -175,6 +170,10 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                         _ => "-".to_string(),
                     };
                     println!("  Operation:    {}", op_info);
+                    println!("  Kind:         {}", match entry.content_hash {
+                        Some(_) => "io: outputs cached; skipped while inputs and outputs are unchanged",
+                        None => "i-: no outputs declared; skipped while inputs are unchanged",
+                    });
                     
                     let age = chrono::Utc::now().signed_duration_since(entry.created_at);
                     let age_str = if age.num_days() > 0 {
@@ -186,19 +185,15 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                     };
                     println!("  Created:      {} ({})", entry.created_at.format("%Y-%m-%d %H:%M:%S UTC"), age_str);
                     
-                    // Parse duration from content_hash
-                    let duration_str = entry.content_hash.as_deref().unwrap_or_default()
-                        .split(':')
-                        .next_back()
-                        .and_then(|s| s.parse::<u64>().ok())
-                        .map(|ms| format!("{}ms", ms))
-                        .unwrap_or_else(|| "-".to_string());
-                    println!("  Duration:     {}", duration_str);
+                    let duration_str = entry.duration_ms.map_or_else(|| "-".to_string(), |ms| format!("{}ms", ms));
+                    println!("  Duration:     {} (run that wrote this entry)", duration_str);
                     
                     if let Some(ref parcel) = entry.parcel_ref {
                         println!("  Parcel:       {}", parcel);
                     }
-                    println!("  Content Hash: {}", entry.content_hash.as_deref().unwrap_or("- (no outputs declared)"));
+                    if let Some(hash) = &entry.content_hash {
+                        println!("  Output Hash:  {}", hash);
+                    }
                     
                     // Display VCS metadata if present
                     if let Some(ref vcs) = entry.vcs {
@@ -468,3 +463,8 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
     Ok(())
 }
 
+/// `io` for an entry with cached outputs, `i-` for one without (the same
+/// flags `farm plan` shows).
+fn io_flags(entry: &farm::cache::CacheEntry) -> &'static str {
+    if entry.content_hash.is_some() { "io" } else { "i-" }
+}

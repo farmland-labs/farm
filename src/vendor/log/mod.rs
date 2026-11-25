@@ -119,25 +119,13 @@ pub fn is_secret_var(name: &str) -> bool {
 }
 
 /// Redact a value if the variable name suggests it's a secret
-/// Shows first4...last4 for debugging while hiding the actual secret
+/// No part of a secret is shown: a few characters of a short token can be
+/// enough to guess the rest, and a prefix often names the token's issuer.
 pub fn redact_value(name: &str, value: &str) -> String {
-    if is_secret_var(name) {
-        if value.len() > 8 {
-            let chars: Vec<char> = value.chars().collect();
-            if chars.len() > 8 {
-                let head: String = chars[..4].iter().collect();
-                let tail: String = chars[chars.len() - 4..].iter().collect();
-                format!("{head}...{tail}")
-            } else {
-                "***REDACTED***".to_string()
-            }
-        } else if value.is_empty() {
-            "***EMPTY***".to_string()
-        } else {
-            "***REDACTED***".to_string()
-        }
-    } else {
-        value.to_string()
+    match (is_secret_var(name), value.is_empty()) {
+        (false, _) => value.to_string(),
+        (true, true) => "***EMPTY***".to_string(),
+        (true, false) => "***REDACTED***".to_string(),
     }
 }
 
@@ -366,48 +354,16 @@ mod tests {
     
     #[test]
     fn test_redact_value() {
-        // Long values show first4...last4
-        assert_eq!(
-            redact_value("AWS_SECRET_ACCESS_KEY", "abcdefghijklmnop"),
-            "abcd...mnop"
-        );
-        
-        // Short secrets fully redacted
-        assert_eq!(
-            redact_value("API_TOKEN", "secret"),
-            "***REDACTED***"
-        );
-        
-        // Empty secrets
-        assert_eq!(
-            redact_value("PASSWORD", ""),
-            "***EMPTY***"
-        );
-        
-        // Non-secret values passed through
-        assert_eq!(
-            redact_value("AWS_REGION", "us-east-1"),
-            "us-east-1"
-        );
-        
-        // Exact 8 chars shows first4...last4
-        assert_eq!(
-            redact_value("TOKEN", "12345678"),
-            "***REDACTED***"
-        );
-        
-        // 9 chars shows redaction
-        assert_eq!(
-            redact_value("SECRET_KEY", "123456789"),
-            "1234...6789"
-        );
-    }
+        // Secrets are fully redacted, whatever their length
+        for value in ["secret", "12345678", "123456789", "abcdefghijklmnop", "ääääöööö☃"] {
+            assert_eq!(redact_value("AWS_SECRET_ACCESS_KEY", value), "***REDACTED***");
+        }
 
-    #[test]
-    fn redact_value_is_char_safe() {
-        // More than 8 bytes, but only 4 chars: fully redacted, no panic.
-        assert_eq!(redact_value("API_TOKEN", "äöü☃"), "***REDACTED***");
-        assert_eq!(redact_value("API_TOKEN", "ääääöööö☃"), "ääää...ööö☃");
+        // Empty secrets
+        assert_eq!(redact_value("PASSWORD", ""), "***EMPTY***");
+
+        // Non-secret values passed through
+        assert_eq!(redact_value("AWS_REGION", "us-east-1"), "us-east-1");
     }
 }
 

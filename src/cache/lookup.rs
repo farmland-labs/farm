@@ -128,7 +128,7 @@ impl CacheLookup {
         stage_name: Option<String>,
         stage_variant: Option<String>,
     ) -> Result<(), String> {
-        self.store_with_vcs(target_key, content_hash, parcel_ref, stage_name, stage_variant, None)
+        self.store_with_vcs(target_key, content_hash, parcel_ref, stage_name, stage_variant, None, None)
     }
     
     /// Store a cache entry with VCS metadata capture
@@ -140,6 +140,7 @@ impl CacheLookup {
         stage_name: Option<String>,
         stage_variant: Option<String>,
         workspace: Option<&std::path::Path>,
+        duration_ms: Option<u64>,
     ) -> Result<(), String> {
         if self.no_cache {
             return Ok(());  // Silently skip if caching disabled
@@ -152,6 +153,7 @@ impl CacheLookup {
             target_key: target_key.key.clone(),
             content_hash,
             parcel_ref,
+            duration_ms,
             stage_name,
             stage_variant,
             created_at: chrono::Utc::now(),

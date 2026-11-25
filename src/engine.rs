@@ -625,6 +625,7 @@ impl Executor {
                             Some(stage.label.clone()),
                             Some(exec_ctx.variant.clone()),
                             Some(&exec_ctx.workspace),
+                            Some(stage_duration),
                         ) {
                             debug!(stage = %stage.label, error = %e, "Failed to store cache entry");
                         } else {
