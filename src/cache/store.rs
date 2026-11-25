@@ -180,8 +180,11 @@ impl VcsMetadata {
 pub struct CacheEntry {
     /// The target key this entry belongs to
     pub target_key: String,
-    /// Content hash of the cached outputs
-    pub content_hash: String,
+    /// Content hash of the cached outputs. `None` for an operation that
+    /// declares inputs but no outputs: the entry only records that it
+    /// succeeded with these inputs, so it is skipped until they change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
     /// Optional parcel reference for retrieving outputs
     pub parcel_ref: Option<String>,
     /// Stage name for human-readable identification
@@ -460,7 +463,7 @@ mod tests {
     fn make_entry(key: &str) -> CacheEntry {
         CacheEntry {
             target_key: key.to_string(),
-            content_hash: format!("hash-{}", key),
+            content_hash: Some(format!("hash-{}", key)),
             parcel_ref: Some(format!("parcel://{}", key)),
             stage_name: Some(format!("stage-{}", key)),
             stage_variant: Some("default".to_string()),
@@ -500,7 +503,7 @@ mod tests {
             let store = CacheStore::new(temp.path()).unwrap();
             assert_eq!(store.len(), 1);
             let entry = store.get("key1").unwrap();
-            assert_eq!(entry.content_hash, "hash-key1");
+            assert_eq!(entry.content_hash.as_deref(), Some("hash-key1"));
         }
     }
     

@@ -109,7 +109,7 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                 };
                 
                 // Parse duration from content_hash (format: "stage:duration_ms")
-                let duration_str = entry.content_hash
+                let duration_str = entry.content_hash.as_deref().unwrap_or_default()
                     .split(':')
                     .next_back()
                     .and_then(|s| s.parse::<u64>().ok())
@@ -187,7 +187,7 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                     println!("  Created:      {} ({})", entry.created_at.format("%Y-%m-%d %H:%M:%S UTC"), age_str);
                     
                     // Parse duration from content_hash
-                    let duration_str = entry.content_hash
+                    let duration_str = entry.content_hash.as_deref().unwrap_or_default()
                         .split(':')
                         .next_back()
                         .and_then(|s| s.parse::<u64>().ok())
@@ -198,7 +198,7 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                     if let Some(ref parcel) = entry.parcel_ref {
                         println!("  Parcel:       {}", parcel);
                     }
-                    println!("  Content Hash: {}", entry.content_hash);
+                    println!("  Content Hash: {}", entry.content_hash.as_deref().unwrap_or("- (no outputs declared)"));
                     
                     // Display VCS metadata if present
                     if let Some(ref vcs) = entry.vcs {

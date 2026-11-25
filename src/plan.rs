@@ -249,7 +249,7 @@ impl Plan {
 
     /// Pretty print the plan graph in a tree-like format with optional colors
     pub fn pretty_print_graph_colored(&self, use_colors: bool) -> String {
-        format!("📋 Plan Dependency Graph:\n{}", self.render_tree(false, use_colors))
+        format!("📋 Plan Dependency Graph (goal → dependencies; runs bottom-up):\n{}", self.render_tree(false, use_colors))
     }
 
     pub fn pretty_print_graph_verbose(&self) -> String {
@@ -257,7 +257,7 @@ impl Plan {
     }
 
     pub fn pretty_print_graph_verbose_colored(&self, use_colors: bool) -> String {
-        format!("📋 Plan Dependency Graph (verbose):\n{}", self.render_tree(true, use_colors))
+        format!("📋 Plan Dependency Graph (goal → dependencies; runs bottom-up, verbose):\n{}", self.render_tree(true, use_colors))
     }
 
 }

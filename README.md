@@ -119,7 +119,8 @@ farm run build --only
 # Run with verbose (debug) logging
 farm run build --verbose
 
-# View the build plan
+# View the build plan: each goal with what it runs first, and cache flags
+# (`io` = cached, `i-` = runs when inputs change, otherwise always runs)
 farm plan
 
 # View plan in DOT format for visualization
@@ -455,9 +456,16 @@ Many build tools (like `make`) use file modification timestamps to detect change
 
 ### What Makes a Stage Cacheable
 
-A stage is cacheable **only if it declares both `input:` and `output:`**.
-`input:` tells Farm which files affect the result; `output:` is what Farm
-re-hashes to confirm a cache hit is still valid.
+A stage is skipped only if it declares `input:`. `input:` tells Farm which
+files affect the result; `output:`, when declared, is what Farm re-hashes to
+confirm a cache hit is still valid.
+
+| Declared | `farm plan` | Behaviour |
+|---|---|---|
+| `input:` + `output:` | `io` | Cached: skipped while the inputs are unchanged and the outputs are still there, unchanged. |
+| `input:` only | `i-` | Runs when the inputs change: skipped while the inputs are unchanged since its last successful run. For checks, tests, setup steps. |
+| `output:` only | `-o` | Always runs. |
+| neither | | Always runs. |
 
 ```toml
 [operation.build]
@@ -468,13 +476,16 @@ work: cargo build --release
 
 **Without `input:`, the stage is uncacheable and always executes** — Farm can't
 know what your command depends on unless you declare it. **Without `output:`,
-caching is also disabled**, because Farm has nothing to verify against (it can't
-tell whether a previous result is still on disk).
+only the inputs are checked**: Farm records each successful run and skips the
+stage until its inputs (or its command, `env:` or variant) change. A failed run
+records nothing, so the next run tries again. Use `--no-cache` to run it anyway,
+or leave out `input:` for a stage that must run every time.
 
 ### The `output` Declaration
 
 The `output:` field declares the files a stage produces. It is used to:
-- **Gate caching** — a stage is only cacheable when `output:` is present.
+- **Gate output caching** — without `output:`, a stage is skipped only on
+  unchanged inputs; nothing on disk is restored or checked.
 - **Validate hits** — on a key match, Farm re-hashes the `output:` files and
   compares them to the hash stored at write time (see [Output Validation](#output-validation)).
 - **Document** the data flow between stages.
@@ -630,7 +641,8 @@ Environment variables are sorted by name before hashing for determinism.
 │     ▼                                                                    │
 │  Lookup key in .farm/cache/<ctx>/index.json                              │
 │     │                                                                    │
-│     ├── HIT  ────────────────────────────────────► SKIP (⚡ cached)       │
+│     ├── HIT, `output` declared and unchanged ────► SKIP (⚡ cached)       │
+│     ├── HIT, no `output` declared ───────────────► SKIP (⏭️ unchanged)    │
 │     │                                                                    │
 │     └── MISS ────────────────────────────────────► EXECUTE               │
 │                                                         │                │
@@ -873,7 +885,7 @@ the declared `output:` files** and compares them to the content hash recorded
 when the entry was written:
 
 ```
-On cache lookup (only when both `input:` and `output:` are declared):
+On cache lookup (when both `input:` and `output:` are declared):
 1. Compute target_key = SHA256(inputs + command + env + variant)
 2. Find the cache entry for that key
 3. Re-hash the current `output:` files:

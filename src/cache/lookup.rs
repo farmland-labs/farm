@@ -21,8 +21,9 @@ pub enum CacheResult {
     Hit {
         /// The target key that matched
         target_key: TargetKey,
-        /// Content hash of the cached outputs
-        content_hash: String,
+        /// Content hash of the cached outputs; `None` when the operation
+        /// declares no outputs (see [`CacheEntry::content_hash`]).
+        content_hash: Option<String>,
         /// Parcel reference for retrieving outputs
         parcel_ref: Option<String>,
     },
@@ -122,7 +123,7 @@ impl CacheLookup {
     pub fn store(
         &self,
         target_key: &TargetKey,
-        content_hash: String,
+        content_hash: Option<String>,
         parcel_ref: Option<String>,
         stage_name: Option<String>,
         stage_variant: Option<String>,
@@ -134,7 +135,7 @@ impl CacheLookup {
     pub fn store_with_vcs(
         &self,
         target_key: &TargetKey,
-        content_hash: String,
+        content_hash: Option<String>,
         parcel_ref: Option<String>,
         stage_name: Option<String>,
         stage_variant: Option<String>,
@@ -176,6 +177,10 @@ impl CacheLookup {
             Some(e) => e,
             None => return Ok(false), // No entry to verify against
         };
+        // An entry without outputs has no content to verify.
+        let Some(expected) = entry.content_hash.as_deref() else {
+            return Ok(false);
+        };
         
         // Compute SHA256 of actual content
         let mut hasher = Sha256::new();
@@ -183,14 +188,14 @@ impl CacheLookup {
         let computed_hash = hex::encode(hasher.finalize());
         
         // Compare with stored hash
-        if computed_hash == entry.content_hash {
+        if computed_hash == expected {
             Ok(true)
         } else {
             // Content mismatch - soft delete for post-mortem debugging
             let reason = format!(
                 "content hash mismatch: expected {}, got {}",
                 // The stored hash comes from the index file: any text.
-                entry.content_hash.get(..12).unwrap_or(&entry.content_hash),
+                expected.get(..12).unwrap_or(expected),
                 computed_hash.get(..12).unwrap_or(&computed_hash)
             );
             crate::errln!(
@@ -247,14 +252,14 @@ mod tests {
         let lookup = CacheLookup::new(temp.path()).unwrap();
         
         let key = make_test_key();
-        lookup.store(&key, "contenthash".to_string(), Some("parcel://test".to_string()), Some("build".to_string()), Some("release".to_string())).unwrap();
+        lookup.store(&key, Some("contenthash".to_string()), Some("parcel://test".to_string()), Some("build".to_string()), Some("release".to_string())).unwrap();
         
         let result = lookup.lookup(&key);
         
         assert!(result.is_hit());
         match result {
             CacheResult::Hit { content_hash, parcel_ref, .. } => {
-                assert_eq!(content_hash, "contenthash");
+                assert_eq!(content_hash.as_deref(), Some("contenthash"));
                 assert_eq!(parcel_ref, Some("parcel://test".to_string()));
             }
             _ => panic!("Expected hit"),
@@ -283,7 +288,7 @@ mod tests {
         let key = make_test_key();
         
         // Store should succeed (no-op)
-        lookup.store(&key, "hash".to_string(), None, None, None).unwrap();
+        lookup.store(&key, Some("hash".to_string()), None, None, None).unwrap();
         
         // But lookup still misses
         assert!(lookup.lookup(&key).is_miss());
@@ -305,7 +310,7 @@ mod tests {
         let content_hash = hex::encode(hasher.finalize());
         
         // Store with correct hash
-        lookup.store(&key, content_hash, None, None, None).unwrap();
+        lookup.store(&key, Some(content_hash), None, None, None).unwrap();
         
         // Verification should pass
         assert!(lookup.verify_content(&key, content).unwrap());
@@ -329,7 +334,7 @@ mod tests {
         let content_hash = hex::encode(hasher.finalize());
         
         // Store with original hash
-        lookup.store(&key, content_hash, None, None, None).unwrap();
+        lookup.store(&key, Some(content_hash), None, None, None).unwrap();
         assert!(lookup.lookup(&key).is_hit());
         
         // Verify with tampered content - should fail and soft-delete entry

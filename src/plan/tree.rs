@@ -7,14 +7,19 @@
 //! all      -> build-all    # Build all release targets
 //! ├─ audit                 # Check known vulnerabilities
 //! └─ linux -> build-linux  # Build linux release targets
-//!    ├─ build-linux-amd64
-//!    └─ build-linux-arm64
+//!    ├─ build-linux-amd64 io
+//!    └─ build-linux-arm64 io
 //! ```
 //!
-//! A line reads goal, the operation behind it (left out when both have the
-//! same name) and its help. The columns are aligned across the tree. An
-//! operation needed by several goals is expanded at its first appearance
-//! and marked `(*)` afterwards.
+//! A line reads goal, its flags, the operation behind it (left out when
+//! both have the same name) and its help. The columns are aligned across
+//! the tree. The flags tell whether the operation can be skipped:
+//!
+//! - `i`: `input:` declared, `o`: `output:` declared, `-` for the missing
+//!   one; no letters when neither is. `io` is cached, `i-` runs when its
+//!   inputs change, `-o` and no letters always run.
+//! - `*`: needed by several goals; expanded at its first appearance and
+//!   marked afterwards.
 
 use std::collections::HashSet;
 
@@ -22,8 +27,8 @@ use colored::*;
 
 use super::Plan;
 
-/// Marker for an operation already expanded above.
-const SEEN: &str = " (*)";
+/// Explains the flags, printed above the tree.
+const LEGEND: &str = "flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), * expanded above\n";
 
 /// One printed line, before alignment.
 struct Row {
@@ -35,8 +40,8 @@ struct Row {
     is_goal: bool,
     /// The operation, when it differs from `name`.
     operation: Option<String>,
-    /// Already expanded above.
-    seen: bool,
+    /// Cache flags, `io` / `i-` / `-o` / empty, plus `*` when expanded above.
+    flags: String,
     help: Option<String>,
     /// Task commands in verbose mode, with their tree prefix.
     commands: Vec<String>,
@@ -45,7 +50,8 @@ struct Row {
 impl Row {
     /// Uncolored width of the name column.
     fn name_width(&self) -> usize {
-        self.tree.chars().count() + self.name.chars().count() + if self.seen { SEEN.len() } else { 0 }
+        let flags = if self.flags.is_empty() { 0 } else { 1 + self.flags.len() };
+        self.tree.chars().count() + self.name.chars().count() + flags
     }
 
     /// Uncolored text of the operation column.
@@ -98,7 +104,15 @@ impl Plan {
             name: goal.cloned().unwrap_or_else(|| label.to_string()),
             is_goal: goal.is_some(),
             operation: goal.filter(|g| g.as_str() != label).map(|_| label.to_string()),
-            seen,
+            flags: {
+                let io = match stage.map(|s| (!s.inputs.is_empty(), !s.outputs.is_empty())) {
+                    Some((true, true)) => "io",
+                    Some((true, false)) => "i-",
+                    Some((false, true)) => "-o",
+                    _ => "",
+                };
+                format!("{io}{}", if seen { "*" } else { "" })
+            },
             help: stage.and_then(|s| s.help.clone()),
             commands,
         });
@@ -136,15 +150,17 @@ impl Plan {
         };
         let help_at = rows.iter().filter(|r| r.help.is_some()).map(before_help).max().unwrap_or(0);
 
-        let mut out = String::new();
+        let mut out = if use_colors { LEGEND.dimmed().to_string() } else { LEGEND.to_string() };
+        out.push('\n');
         for row in &rows {
             let name = match (row.is_goal, use_colors) {
                 (true, true) => row.name.yellow().bold().to_string(),
                 _ => row.name.clone(),
             };
-            let seen = if row.seen { SEEN } else { "" };
+            let flags = if use_colors { row.flags.dimmed().to_string() } else { row.flags.clone() };
             let op = row.operation_column();
-            let mut line = format!("{}{name}{seen}", row.tree);
+            let sep = if row.flags.is_empty() { "" } else { " " };
+            let mut line = format!("{}{name}{sep}{flags}", row.tree);
             if !op.is_empty() {
                 line.push_str(&" ".repeat(name_width - row.name_width() + 1));
                 line.push_str(&op);
@@ -191,26 +207,33 @@ mod tests {
 
     #[test]
     fn goals_are_shown_top_down_with_all_dependencies() {
+        let io = |mut s: Stage, i: bool, o: bool| {
+            if i { s.inputs = vec!["src/**".into()]; }
+            if o { s.outputs = vec!["dist/x".into()]; }
+            s
+        };
         let plan = plan(
             vec![
                 stage("audit", &[], Some("Check deps")),
-                stage("win-amd64", &[], None),
+                io(stage("win-amd64", &[], None), false, true),
                 stage("build-windows", &["win-amd64"], Some("Windows")),
-                stage("lin-amd64", &[], None),
+                io(stage("lin-amd64", &[], None), true, true),
                 stage("build-linux", &["lin-amd64"], Some("Linux")),
                 stage("build-all", &["audit", "build-linux", "build-windows"], Some("Everything")),
-                stage("clean", &[], None),
+                io(stage("clean", &[], None), true, false),
             ],
             &[("audit", "audit"), ("all", "build-all"), ("windows", "build-windows"), ("linux", "build-linux")],
         );
         let expected = "\
+flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), * expanded above
+
 all        -> build-all      # Everything
 ├─ audit                     # Check deps
 ├─ linux   -> build-linux    # Linux
-│  └─ lin-amd64
+│  └─ lin-amd64 io
 └─ windows -> build-windows  # Windows
-   └─ win-amd64
-clean
+   └─ win-amd64 -o
+clean i-
 ";
         assert_eq!(plan.render_tree(false, false), expected);
     }
@@ -228,12 +251,14 @@ clean
             &[],
         );
         let expected = "\
+flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), * expanded above
+
 deploy
 ├─ package
 │  └─ build
 │     └─ prepare
 └─ test
-   └─ build (*)
+   └─ build *
 ";
         assert_eq!(plan.render_tree(false, false), expected);
     }
@@ -245,6 +270,8 @@ deploy
         let plan = plan(vec![build, stage("test", &["build"], None)], &[]);
         let out = plan.render_tree(true, false);
         let expected = "\
+flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), * expanded above
+
 test
 └─ build  # Build
         sh -c cargo build

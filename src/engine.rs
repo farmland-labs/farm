@@ -428,9 +428,11 @@ impl Executor {
         // (BLAKE3 over a small JSON doc).
         let work_hash = compute_work_hash(stage);
 
-        // Check cache if inputs AND outputs are declared
-        // Without outputs declared, we can't verify cache validity
-        let target_key = if !stage.inputs.is_empty() && !stage.outputs.is_empty() {
+        // Check cache if inputs are declared. With outputs, a hit also needs
+        // the outputs to be present and unchanged; without outputs, a hit
+        // means the operation already succeeded with exactly these inputs
+        // (input change detection), so it is skipped until they change.
+        let target_key = if !stage.inputs.is_empty() {
             // Compute target key for cache lookup. The fingerprint covers
             // every task's argv, the operation's definition and the
             // `[env]` globals (see `cache::operation_fingerprint`).
@@ -445,7 +447,26 @@ impl Executor {
                     // Check cache
                     let cache_result = exec_ctx.cache.lookup(&key);
                     
-                    if let CacheResult::Hit { target_key, content_hash, .. } = &cache_result {
+                    if let CacheResult::Hit { target_key, content_hash: None, .. } = &cache_result {
+                        if stage.outputs.is_empty() {
+                            crate::outln!("⏭️  Inputs unchanged, skipping operation: {} (key: {})", stage.label, target_key.short());
+                            info_icon!("⏭", stage = %stage.label, key = %target_key.short(), "Inputs unchanged since last successful run");
+                            let stage_duration = stage_start.elapsed()
+                                .map_err(|e| format!("Failed to calculate stage duration: {}", e))?
+                                .as_millis() as u64;
+                            return Ok(StageResult {
+                                stage_label: stage.label.clone(),
+                                variant: exec_ctx.variant.clone(),
+                                success: true,
+                                duration_ms: stage_duration,
+                                task_results: vec![],  // No tasks executed (inputs unchanged)
+                                cache_key: Some(target_key.short().to_string()),
+                                cache_hit: true,
+                                work_hash: work_hash.clone(),
+                            });
+                        }
+                    }
+                    if let CacheResult::Hit { target_key, content_hash: Some(content_hash), .. } = &cache_result {
                         // Verify outputs exist and match stored hash
                         match hash_file_patterns(&exec_ctx.workspace, &stage.outputs, &stage.label) {
                             Ok(Some(current_hash)) if current_hash == *content_hash => {
@@ -497,10 +518,6 @@ impl Executor {
                     return Err(format!("Stage '{}': failed to compute cache key: {}", stage.label, e));
                 }
             }
-        } else if !stage.inputs.is_empty() && stage.outputs.is_empty() {
-            // Inputs declared but no outputs - can't cache safely
-            debug!(stage = %stage.label, "No output: declared - caching disabled (can't verify outputs)");
-            None
         } else {
             None  // No inputs declared = uncacheable
         };
@@ -590,10 +607,16 @@ impl Executor {
             crate::outln!("\n✔️   Operation '{}' completed successfully in {}ms\n", stage.label, stage_duration);
             info!(stage = %stage.label, duration_ms = stage_duration, "Operation completed successfully");
             
-            // Store cache entry on success if we computed a target key (requires outputs declared)
+            // Store cache entry on success if we computed a target key (requires inputs declared)
             if let Some(key) = target_key {
-                // Hash actual output files for content verification
-                match hash_file_patterns(&exec_ctx.workspace, &stage.outputs, &stage.label) {
+                // Hash actual output files for content verification. Without
+                // outputs, the entry records the successful run only.
+                let output_hash = if stage.outputs.is_empty() {
+                    Ok(Some(None))
+                } else {
+                    hash_file_patterns(&exec_ctx.workspace, &stage.outputs, &stage.label).map(|h| h.map(Some))
+                };
+                match output_hash {
                     Ok(Some(content_hash)) => {
                         if let Err(e) = exec_ctx.cache.store_with_vcs(
                             &key,
