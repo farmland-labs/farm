@@ -32,7 +32,7 @@ pub struct Context<'a> {
   /// tees a clean (ANSI-stripped) log. When `false` (a tool/buddy passed
   /// `--non-interactive`, or there is no controlling TTY) the child's stdin is
   /// `/dev/null` and it fails fast on any read. Positive polarity: `true` =
-  /// interactive on. Resolved once at the CLI boundary. See ADR-081.
+  /// interactive on. Resolved once at the CLI boundary.
   pub opt_interactive: bool,
   /// Optional sink for streaming command output line-by-line into the build
   /// log file as it arrives. `None` when there is no file logging (or in

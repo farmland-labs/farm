@@ -34,8 +34,7 @@ pub struct ExecutionContext {
     pub start_time: SystemTime,
     pub silent: bool,
     pub split_streams: bool,
-    /// Interactive (PTY) execution for this run. See [`crate::task::Context`]
-    /// and ADR-081.
+    /// Interactive (PTY) execution for this run. See [`crate::task::Context`].
     pub interactive: bool,
     pub logger: BuildLogger,
     pub cache: CacheLookup,

@@ -40,7 +40,7 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
         .collect();
     
     // Check if we should use colors (TTY check)
-    let use_colors = atty::is(atty::Stream::Stdout);
+    let use_colors = std::io::IsTerminal::is_terminal(&std::io::stdout());
     
     match format.as_str() {
         "tree" => {

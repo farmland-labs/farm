@@ -183,13 +183,13 @@ impl<'i> WrappedCommand<'i> {
     if let Some((bin, args)) = self.parts.split_first() {
       // Interactive (PTY) execution: the developer is at a real terminal and
       // may need to answer a prompt. Diverges entirely from the piped path
-      // below — the child gets a real tty, not /dev/null on stdin. See ADR-081.
+      // below — the child gets a real tty, not /dev/null on stdin.
       if ctx.opt_interactive {
         return self.run_interactive(bin, args, ctx);
       }
 
       // Check if we're running interactively (connected to a terminal)
-      let is_terminal = atty::is(atty::Stream::Stdout);
+      let is_terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
       
       let mut cmd = Command::new(bin);
       cmd.args(args)
@@ -388,7 +388,7 @@ impl<'i> WrappedCommand<'i> {
   /// copy into the build log. A PTY exposes a single stream, so stdout/stderr
   /// are merged here (the CLI rejects `--split-streams` + interactive). Only
   /// reached when `ctx.opt_interactive` is true — i.e. a real controlling TTY
-  /// with no `--non-interactive`. See ADR-081.
+  /// with no `--non-interactive`.
   fn run_interactive(&self, bin: &str, args: &[&str], ctx: &Context) -> Result<CommandResult> {
     use portable_pty::{native_pty_system, CommandBuilder, PtySize};
     use std::io::{Read, Write};
@@ -457,7 +457,7 @@ impl<'i> WrappedCommand<'i> {
 
     // Defensive safety net: restore the terminal if farm itself is signalled
     // (e.g. SIGTERM/SIGHUP from another shell, or SIGINT in the rare case raw
-    // mode failed to engage). Installed once for the process. See ADR-081.
+    // mode failed to engage). Installed once for the process.
     // `lifecycle` also forwards the signal to the task's process group.
     crate::lifecycle::install();
 
@@ -535,7 +535,7 @@ impl<'i> WrappedCommand<'i> {
 
     // Tear down the stdin forwarder now the child is gone. On Unix the poll
     // loop observes `stop` within its timeout and joins cleanly; on Windows a
-    // blocking console read can't be interrupted, so we detach it (ADR-081).
+    // blocking console read can't be interrupted, so we detach it.
     stop.store(true, Ordering::SeqCst);
     #[cfg(unix)]
     let _ = stdin_handle.join();
@@ -605,7 +605,7 @@ fn force_kill(killer: &mut Box<dyn portable_pty::ChildKiller + Send + Sync>, pid
 }
 
 /// Feed a chunk of the developer's keystrokes to the child, applying the
-/// double-Ctrl-C policy (ADR-081): the first `^C` is forwarded (the task gets
+/// double-Ctrl-C policy: the first `^C` is forwarded (the task gets
 /// SIGINT); a second *consecutive* `^C` while the task is still running
 /// force-kills it. Any non-`^C` byte resets the "armed" state, so only back-to-
 /// back `^C` escalates. Returns `false` when the forwarder should stop (write
@@ -721,7 +721,7 @@ fn spawn_stdin_forwarder(
 /// Windows stdin forwarder: a blocking console read that cannot be interrupted
 /// from another thread, so it is effectively detached — it ends when the child
 /// exits and the next keystroke fails to write to the closed master. ConPTY
-/// parity and clean teardown are validated separately (ADR-081).
+/// parity and clean teardown are not covered by the PTY tests.
 #[cfg(not(unix))]
 fn spawn_stdin_forwarder(
   mut writer: Box<dyn std::io::Write + Send>,

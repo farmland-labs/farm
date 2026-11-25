@@ -453,14 +453,13 @@ impl WorkspaceSnapshot {
     }
 }
 
-/// Hash a single file
+/// Hash a single file, streamed (a large file is never held in memory).
 fn hash_file(path: &Path) -> Result<(String, u64), String> {
-    let content = fs::read(path)
+    let mut file = fs::File::open(path)
         .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
-    let size = content.len() as u64;
-    
     let mut hasher = Sha256::new();
-    hasher.update(&content);
+    let size = std::io::copy(&mut file, &mut hasher)
+        .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
     let hash = hex::encode(hasher.finalize());
     
     Ok((hash, size))
@@ -513,6 +512,16 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
     use std::fs;
+
+    #[test]
+    fn hash_file_streams_and_matches_sha256() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("f");
+        fs::write(&path, b"hello world").unwrap();
+        let (hash, size) = hash_file(&path).unwrap();
+        assert_eq!(hash, "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9");
+        assert_eq!(size, 11);
+    }
     
     #[test]
     fn test_snapshot_capture_and_diff() {

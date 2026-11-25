@@ -98,7 +98,7 @@ pub(crate) struct Args {
 
     /// Force non-interactive execution: children get /dev/null on stdin and
     /// fail fast on any prompt, even when a TTY is present. Tools/buddies pass
-    /// this. Without it, a run on a controlling TTY is interactive (ADR-081).
+    /// this. Without it, a run on a controlling TTY is interactive.
     #[arg(
         long,
         help = "Force non-interactive execution (close child stdin even on a TTY)"

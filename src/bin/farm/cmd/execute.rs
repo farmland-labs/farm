@@ -95,7 +95,7 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
     // actually attached to a controlling TTY (stdin+stdout), and never when a
     // tool/buddy passed --non-interactive. The TTY guard is belt-and-suspenders:
     // head-less runs (farm-buddy/CI) land non-interactive automatically, and a
-    // missing TTY can't be inherited anyway. See ADR-081.
+    // missing TTY can't be inherited anyway.
     let interactive = !args.non_interactive
         && std::io::IsTerminal::is_terminal(&std::io::stdin())
         && std::io::IsTerminal::is_terminal(&std::io::stdout());

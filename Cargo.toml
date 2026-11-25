@@ -30,7 +30,6 @@ harness = false
 
 [dependencies]
 anyhow = "1.0"
-atty = "0.2"
 blake3 = "1.5"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.4", features = ["derive", "env"] }
@@ -42,7 +41,7 @@ hex = "0.4"
 nom = "8.0.0"
 petgraph = { version = "0.8.2", features = ["serde"] }
 # Interactive (TTY) operation execution: a real PTY so a developer can answer
-# prompts while farm still tees a clean log. See ADR-081.
+# prompts while farm still tees a clean log.
 portable-pty = "0.9"
 # Only the terminal module (raw mode, size) is used; default features are kept
 # so the Windows backend stays enabled.
@@ -61,7 +60,8 @@ similar = "3.1.1"
 clap_complete = { version = "4.6.12", features = ["unstable-dynamic"] }
 
 # Interactive-mode stdin teardown + terminal-resize (SIGWINCH) forwarding are
-# Unix-only; the Windows path (ConPTY) is validated separately — see ADR-081.
+# Unix-only; the Windows path (ConPTY) has no equivalent and is not covered by
+# the PTY tests.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 signal-hook = "0.4"

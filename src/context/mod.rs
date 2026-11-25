@@ -771,7 +771,14 @@ pub fn read_context(paths: &RunPaths) -> Result<ContextManifest> {
         return Err(ContextError::ContextFileNotFound(context_path));
     }
 
-    let bytes = fs::read(&context_path)?;
+    // Read at most one byte past the cap: a larger file is refused by
+    // `from_json_slice` without being loaded whole.
+    let mut bytes = Vec::new();
+    {
+        use std::io::Read;
+        let cap = crate::vendor::protocol::MAX_MANIFEST_BYTES as u64 + 1;
+        fs::File::open(&context_path)?.take(cap).read_to_end(&mut bytes)?;
+    }
     let manifest = ContextManifest::from_json_slice(&bytes)
         .map_err(|e| ContextError::ManifestInvalid(context_path.clone(), e.to_string()))?;
     Ok(manifest)
@@ -881,6 +888,19 @@ mod tests {
         assert_eq!(current_context_name(workspace), "my-context");
     }
     
+    #[test]
+    fn oversized_context_manifest_is_refused() {
+        let temp = TempDir::new().unwrap();
+        let paths = RunPaths::new(temp.path(), "b1", "main").unwrap();
+        fs::create_dir_all(paths.context_json().parent().unwrap()).unwrap();
+        let big = vec![b' '; crate::vendor::protocol::MAX_MANIFEST_BYTES * 4];
+        fs::write(paths.context_json(), big).unwrap();
+        let err = read_context(&paths).unwrap_err().to_string();
+        // Only one byte past the cap was read.
+        let observed = format!("{} bytes", crate::vendor::protocol::MAX_MANIFEST_BYTES + 1);
+        assert!(err.contains(&observed), "{err}");
+    }
+
     #[test]
     fn test_create_and_switch_context() {
         isolate_env();

@@ -83,7 +83,7 @@ pub(crate) fn handle_replay_command(
         if let Some(ref vcs_ref) = manifest.vcs_ref {
             match vcs_ref {
                 farm::manifest::VcsRef::Git { commit, ref_name } => {
-                    let short_commit = &commit[..7.min(commit.len())];
+                    let short_commit = commit.get(..7).unwrap_or(commit);
                     eprintln!("      VCS:        git @ {}", short_commit);
                     if let Some(ref name) = ref_name {
                         eprintln!("      Ref:        {}", name);

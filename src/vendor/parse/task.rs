@@ -41,8 +41,8 @@ impl Task {
             Task::Shell(shell_task) => {
                 // Truncate long commands for display
                 let cmd = &shell_task.command;
-                if cmd.len() > 50 {
-                    format!("shell: {}...", &cmd[..47])
+                if cmd.chars().count() > 50 {
+                    format!("shell: {}...", cmd.chars().take(47).collect::<String>())
                 } else {
                     format!("shell: {}", cmd)
                 }
@@ -75,5 +75,16 @@ impl ShellTask {
 impl fmt::Display for Task {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.label())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_multibyte_command_label_does_not_panic() {
+        let label = Task::shell("ä".repeat(60)).label();
+        assert_eq!(label, format!("shell: {}...", "ä".repeat(47)));
     }
 }

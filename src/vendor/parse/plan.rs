@@ -87,7 +87,7 @@ impl Operation {
 
     /// Helper function to format operation name with color support
     fn format_name(&self) -> String {
-        if atty::is(atty::Stream::Stdout) {
+        if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
             self.label.bold().to_string()
         } else {
             self.label.clone()

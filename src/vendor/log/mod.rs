@@ -123,7 +123,14 @@ pub fn is_secret_var(name: &str) -> bool {
 pub fn redact_value(name: &str, value: &str) -> String {
     if is_secret_var(name) {
         if value.len() > 8 {
-            format!("{}...{}", &value[..4], &value[value.len()-4..])
+            let chars: Vec<char> = value.chars().collect();
+            if chars.len() > 8 {
+                let head: String = chars[..4].iter().collect();
+                let tail: String = chars[chars.len() - 4..].iter().collect();
+                format!("{head}...{tail}")
+            } else {
+                "***REDACTED***".to_string()
+            }
         } else if value.is_empty() {
             "***EMPTY***".to_string()
         } else {
@@ -394,6 +401,13 @@ mod tests {
             redact_value("SECRET_KEY", "123456789"),
             "1234...6789"
         );
+    }
+
+    #[test]
+    fn redact_value_is_char_safe() {
+        // More than 8 bytes, but only 4 chars: fully redacted, no panic.
+        assert_eq!(redact_value("API_TOKEN", "äöü☃"), "***REDACTED***");
+        assert_eq!(redact_value("API_TOKEN", "ääääöööö☃"), "ääää...ööö☃");
     }
 }
 

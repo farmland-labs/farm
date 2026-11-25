@@ -189,8 +189,9 @@ impl CacheLookup {
             // Content mismatch - soft delete for post-mortem debugging
             let reason = format!(
                 "content hash mismatch: expected {}, got {}",
-                &entry.content_hash[..12],
-                &computed_hash[..12]
+                // The stored hash comes from the index file: any text.
+                entry.content_hash.get(..12).unwrap_or(&entry.content_hash),
+                computed_hash.get(..12).unwrap_or(&computed_hash)
             );
             crate::errln!(
                 "⚠️  Cache verification failed for {}: {}",

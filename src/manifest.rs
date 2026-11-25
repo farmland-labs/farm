@@ -394,8 +394,8 @@ impl std::fmt::Display for ManifestWarning {
         match self {
             ManifestWarning::VcsCommitMismatch { expected, actual } => {
                 write!(f, "VCS commit mismatch: expected {}, found {}", 
-                    &expected[..7.min(expected.len())], 
-                    &actual[..7.min(actual.len())])
+                    expected.get(..7).unwrap_or(expected),
+                    actual.get(..7).unwrap_or(actual))
             }
             ManifestWarning::EnvVarMismatch { key } => {
                 write!(f, "Environment variable {} differs from the recorded run", key)

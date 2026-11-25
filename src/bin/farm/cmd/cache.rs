@@ -119,10 +119,9 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                 // Show short (12 char) or full key based on format
                 let display_key = if long_format {
                     entry.target_key.clone()
-                } else if entry.target_key.len() > 12 {
-                    entry.target_key[..12].to_string()
                 } else {
-                    entry.target_key.clone()
+                    // Char-safe: the key comes from the index file.
+                    entry.target_key.chars().take(12).collect()
                 };
                 
                 // Status indicator
@@ -220,8 +219,8 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                         }
                         if let Some(ref msg) = vcs.message {
                             // Truncate long messages
-                            let display_msg = if msg.len() > 60 {
-                                msg[..57].to_string()
+                            let display_msg = if msg.chars().count() > 60 {
+                                msg.chars().take(57).collect()
                             } else {
                                 msg.clone()
                             };

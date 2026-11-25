@@ -31,14 +31,11 @@ FROM rust:1.91.1-alpine AS builder
 # Defaults to amd64 when unset so a bare `docker build` still works.
 ARG TARGETARCH=amd64
 
-# musl-dev is the musl libc headers; pkgconfig + openssl-dev are
-# needed transitively by reqwest's TLS path. git is needed because
-# cargo resolves git deps at fetch time.
+# musl-dev is the musl libc headers (blake3 compiles C/assembly). farm
+# has no TLS or OpenSSL dependency. git is needed because cargo resolves
+# git deps at fetch time.
 RUN apk add --no-cache \
     musl-dev \
-    pkgconfig \
-    openssl-dev \
-    openssl-libs-static \
     git \
     bash
 
