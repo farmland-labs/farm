@@ -401,8 +401,8 @@ for input gets EOF and fails fast rather than hanging.
 | `farm ctx` | Manage contexts (build-state isolation) — see [Contexts](#contexts) |
 | `farm log [goal]` | Show, list or diff the logs of previous runs |
 | `farm replay <goal\|build-id>` | Re-run a build from a preserved run directory |
-| `farm cache list` | List cached targets |
-| `farm cache get <key>` | Show a cache entry by key prefix |
+| `farm cache [list]` | List cached targets (`farm cache` alone lists too) |
+| `farm cache show <key>` | Show a cache entry by key prefix |
 | `farm cache stats` | Show cache statistics |
 | `farm cache clear` | Clear all cache entries |
 | `farm cache remove <id>` | Remove entries by operation name or key prefix |

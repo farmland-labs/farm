@@ -131,6 +131,19 @@ fn test_cache_list_with_entries() {
 }
 
 #[test]
+fn test_cache_without_subcommand_lists() {
+    let ws = TestWorkspace::new();
+    ws.init_farm();
+    ws.create_cache_entry("k/abc123", "deadbeef1234", "build");
+
+    let bare = ws.run_farm(&["cache"]);
+    assert!(bare.success, "farm cache should succeed: {}", bare.stderr);
+    assert!(!bare.stdout.contains("Usage:"), "farm cache should list, not print help: {}", bare.stdout);
+    assert!(bare.stdout.contains("Cached targets") && bare.stdout.contains("build"),
+        "farm cache should print the list: {}", bare.stdout);
+}
+
+#[test]
 fn test_cache_list_long_format() {
     let ws = TestWorkspace::new();
     ws.init_farm();
@@ -180,37 +193,37 @@ fn test_cache_stats_with_entries() {
 }
 
 // =============================================================================
-// cache get tests
+// cache show tests
 // =============================================================================
 
 #[test]
-fn test_cache_get_by_prefix() {
+fn test_cache_show_by_prefix() {
     let ws = TestWorkspace::new();
     ws.init_farm();
     
     ws.create_cache_entry("k/abc123456", "deadbeef", "buildstage");
 
     // Get by prefix
-    let result = ws.run_farm(&["cache", "get", "abc"]);
+    let result = ws.run_farm(&["cache", "show", "abc"]);
     
     // Should find the entry by prefix
     assert!(result.success || result.stdout.contains("abc") || result.stderr.contains("abc"),
-        "cache get by prefix should find entry or show error: stdout={}, stderr={}", 
+        "cache show by prefix should find entry or show error: stdout={}, stderr={}", 
         result.stdout, result.stderr);
 }
 
 #[test]
-fn test_cache_get_not_found() {
+fn test_cache_show_not_found() {
     let ws = TestWorkspace::new();
     ws.init_farm();
 
-    let result = ws.run_farm(&["cache", "get", "nonexistent"]);
+    let result = ws.run_farm(&["cache", "show", "nonexistent"]);
     
     // Should report not found
     assert!(!result.success || result.stdout.to_lowercase().contains("not found") || 
             result.stderr.to_lowercase().contains("not found") ||
             result.stdout.is_empty(),
-        "cache get for nonexistent key should report not found");
+        "cache show for nonexistent key should report not found");
 }
 
 // =============================================================================
@@ -292,7 +305,7 @@ fn test_cache_help() {
     assert!(result.stdout.contains("list"));
     assert!(result.stdout.contains("stats"));
     assert!(result.stdout.contains("clear"));
-    assert!(result.stdout.contains("get"));
+    assert!(result.stdout.contains("show"));
     assert!(result.stdout.contains("remove"));
 }
 

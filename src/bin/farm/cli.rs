@@ -378,10 +378,10 @@ EXAMPLES:
         limit: usize,
     },
 
-    /// Manage target cache
+    /// Manage target cache (without a subcommand: list the cache)
     Cache {
         #[command(subcommand)]
-        command: CacheCommands,
+        command: Option<CacheCommands>,
     },
     
     /// Show version information and banner

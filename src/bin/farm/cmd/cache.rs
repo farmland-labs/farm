@@ -13,8 +13,8 @@ pub(crate) enum CacheCommands {
         format: String,
     },
     
-    /// Get a cache entry by target key (prefix or full)
-    Get {
+    /// Show a cache entry by target key (prefix or full)
+    Show {
         /// Target key prefix (e.g., '1e16b85d') or full key
         key: String,
     },
@@ -74,6 +74,12 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
             
             println!("📦 Cached targets ({} entries):", entries.len());
             println!();
+            if !long_format {
+                println!("Use `farm cache list --format=long` to see full target keys");
+            }
+            println!("IO: io = outputs cached, i- = no outputs, skipped while inputs are unchanged");
+            println!("Use `farm cache show <key>` to view an entry, `farm cache remove <key>` to remove");
+            println!();
             
             let mut entries = entries;
             // Sort by stage name first, then by age (newest first within each stage)
@@ -88,8 +94,8 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
             
             // Print header - key width depends on format
             let key_width = if long_format { 64 } else { 12 };
-            println!("  {:<width$}   {:<20}   IO   {:>8}   {:>8}   STATUS", "TARGET KEY", "OPERATION", "AGE", "DURATION", width = key_width);
-            println!("  {}   {}   --   {}   {}   {}", "-".repeat(key_width), "-".repeat(20), "-".repeat(8), "-".repeat(8), "-".repeat(10));
+            println!("{:<width$}   {:<20}   IO   {:>8}   {:>8}   STATUS", "TARGET KEY", "OPERATION", "AGE", "DURATION", width = key_width);
+            println!("{}   {}   --   {}   {}   {}", "-".repeat(key_width), "-".repeat(20), "-".repeat(8), "-".repeat(8), "-".repeat(10));
             
             for entry in entries {
                 let age = chrono::Utc::now().signed_duration_since(entry.created_at);
@@ -125,17 +131,11 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                     "✓ valid"
                 };
                 
-                println!("  {:<width$}   {:<20}   {}   {:>8}   {:>8}   {}", display_key, op_info, io_flags(&entry), age_str, duration_str, status, width = key_width);
+                println!("{:<width$}   {:<20}   {}   {:>8}   {:>8}   {}", display_key, op_info, io_flags(&entry), age_str, duration_str, status, width = key_width);
             }
-            println!();
-            if !long_format {
-                println!("Use `farm cache list --format=long` to see full target keys");
-            }
-            println!("IO: io = outputs cached, i- = no outputs, skipped while inputs are unchanged");
-            println!("Use `farm cache get <key>` to view an entry, `farm cache remove <key>` to remove");
         }
         
-        CacheCommands::Get { key } => {
+        CacheCommands::Show { key } => {
             if !cache_dir.exists() {
                 return Err("Cache directory not found".into());
             }
@@ -162,15 +162,15 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                         println!("📦 Cache Entry");
                     }
                     println!();
-                    println!("  Target Key:   {}", entry.target_key);
+                    println!("Target Key:   {}", entry.target_key);
                     
                     let op_info = match (&entry.stage_name, &entry.stage_variant) {
                         (Some(name), Some(variant)) if variant != "default" => format!("{}:{}", name, variant),
                         (Some(name), _) => name.clone(),
                         _ => "-".to_string(),
                     };
-                    println!("  Operation:    {}", op_info);
-                    println!("  Kind:         {}", match entry.content_hash {
+                    println!("Operation:    {}", op_info);
+                    println!("Kind:         {}", match entry.content_hash {
                         Some(_) => "io: outputs cached; skipped while inputs and outputs are unchanged",
                         None => "i-: no outputs declared; skipped while inputs are unchanged",
                     });
@@ -183,34 +183,34 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                     } else {
                         format!("{}m ago", age.num_minutes())
                     };
-                    println!("  Created:      {} ({})", entry.created_at.format("%Y-%m-%d %H:%M:%S UTC"), age_str);
+                    println!("Created:      {} ({})", entry.created_at.format("%Y-%m-%d %H:%M:%S UTC"), age_str);
                     
                     let duration_str = entry.duration_ms.map_or_else(|| "-".to_string(), |ms| format!("{}ms", ms));
-                    println!("  Duration:     {} (run that wrote this entry)", duration_str);
+                    println!("Duration:     {} (run that wrote this entry)", duration_str);
                     
                     if let Some(ref parcel) = entry.parcel_ref {
-                        println!("  Parcel:       {}", parcel);
+                        println!("Parcel:       {}", parcel);
                     }
                     if let Some(hash) = &entry.content_hash {
-                        println!("  Output Hash:  {}", hash);
+                        println!("Output Hash:  {}", hash);
                     }
                     
                     // Display VCS metadata if present
                     if let Some(ref vcs) = entry.vcs {
                         println!();
-                        println!("  VCS ({}):", vcs.vcs_type);
+                        println!("VCS ({}):", vcs.vcs_type);
                         if let Some(ref short) = vcs.revision_short {
                             if let Some(ref full) = vcs.revision {
-                                println!("    Revision:   {} ({})", short, full);
+                                println!("Revision:   {} ({})", short, full);
                             } else {
-                                println!("    Revision:   {}", short);
+                                println!("Revision:   {}", short);
                             }
                         }
                         if let Some(ref branch) = vcs.branch {
-                            println!("    Branch:     {}", branch);
+                            println!("Branch:     {}", branch);
                         }
                         if let Some(ref date) = vcs.commit_date {
-                            println!("    Date:       {}", date);
+                            println!("Date:       {}", date);
                         }
                         if let Some(ref msg) = vcs.message {
                             // Truncate long messages
@@ -219,20 +219,20 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                             } else {
                                 msg.clone()
                             };
-                            println!("    Message:    {}", display_msg);
+                            println!("Message:    {}", display_msg);
                         }
                         if let Some(dirty) = vcs.dirty {
-                            println!("    Dirty:      {}", if dirty { "yes ⚠️" } else { "no" });
+                            println!("Dirty:      {}", if dirty { "yes ⚠️" } else { "no" });
                         }
                         if let Some(ref tag) = vcs.tag {
-                            println!("    Tag:        {}", tag);
+                            println!("Tag:        {}", tag);
                         }
                     }
                     
                     // Display invalidation info if entry was soft-deleted
                     if let Some(ref invalidated_at) = entry.invalidated_at {
                         println!();
-                        println!("  ⚠️  Invalidation:");
+                        println!("⚠️  Invalidation:");
                         let age = chrono::Utc::now().signed_duration_since(*invalidated_at);
                         let age_str = if age.num_days() > 0 {
                             format!("{}d ago", age.num_days())
@@ -241,9 +241,9 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                         } else {
                             format!("{}m ago", age.num_minutes())
                         };
-                        println!("    When:       {} ({})", invalidated_at.format("%Y-%m-%d %H:%M:%S UTC"), age_str);
+                        println!("When:       {} ({})", invalidated_at.format("%Y-%m-%d %H:%M:%S UTC"), age_str);
                         if let Some(ref reason) = entry.invalidation_reason {
-                            println!("    Reason:     {}", reason);
+                            println!("Reason:     {}", reason);
                         }
                     }
                 }
@@ -255,7 +255,7 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                             (Some(name), _) => name.clone(),
                             _ => "-".to_string(),
                         };
-                        println!("  {}  {}", e.target_key, stage_info);
+                        println!("{}  {}", e.target_key, stage_info);
                     }
                     return Err("Please provide a more specific key prefix".into());
                 }
@@ -265,8 +265,8 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
         CacheCommands::Stats => {
             if !cache_dir.exists() {
                 println!("📊 Cache Statistics");
-                println!("   Entries:    0");
-                println!("   Cache dir:  {} (not created yet)", cache_dir.display());
+                println!("Entries:    0");
+                println!("Cache dir:  {} (not created yet)", cache_dir.display());
                 return Ok(());
             }
             
@@ -297,14 +297,14 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
             };
             
             println!("📊 Cache Statistics");
-            println!("   Entries:    {}", entries.len());
-            println!("   Index size: {}", size_str);
-            println!("   Cache dir:  {}", cache_dir.display());
+            println!("Entries:    {}", entries.len());
+            println!("Index size: {}", size_str);
+            println!("Cache dir:  {}", cache_dir.display());
             if let Some(oldest) = oldest {
-                println!("   Oldest:     {}", oldest.format("%Y-%m-%d %H:%M:%S UTC"));
+                println!("Oldest:     {}", oldest.format("%Y-%m-%d %H:%M:%S UTC"));
             }
             if let Some(newest) = newest {
-                println!("   Newest:     {}", newest.format("%Y-%m-%d %H:%M:%S UTC"));
+                println!("Newest:     {}", newest.format("%Y-%m-%d %H:%M:%S UTC"));
             }
         }
         
@@ -399,7 +399,7 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                     _ => {
                         println!("Multiple entries match '{}':", key_prefix);
                         for k in matching {
-                            println!("  {}", k);
+                            println!("{}", k);
                         }
                         return Err("Please provide a more specific key prefix".into());
                     }

@@ -10,7 +10,7 @@ mod cli;
 mod cmd;
 
 use crate::cli::{Args, Commands, resolve_farmfile};
-use crate::cmd::cache::handle_cache_command;
+use crate::cmd::cache::{CacheCommands, handle_cache_command};
 use crate::cmd::ctx::handle_ctx_command;
 use crate::cmd::log::handle_log_command;
 use crate::cmd::plan::handle_plan_command;
@@ -224,7 +224,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             })
         }
         Some(Commands::Cache { command }) => {
-            handle_cache_command(command)
+            // `farm cache` alone lists the cache, like `farm cache list`.
+            handle_cache_command(command.unwrap_or(CacheCommands::List { format: "short".to_string() }))
         }
         Some(Commands::Completions { shell }) => {
             crate::cmd::completion::handle_completions_command(&shell)
