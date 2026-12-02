@@ -24,7 +24,7 @@
 # ---- Build stage ---------------------------------------------------------
 # Pin the Rust toolchain by minor version. Bump when you bump the
 # `edition` / MSRV in Cargo.toml.
-FROM rust:1.91.1-alpine AS builder
+FROM rust:1.97.1-alpine AS builder
 
 # TARGETARCH is supplied automatically by `docker buildx`. Under plain
 # `docker build` or `podman build` pass `--build-arg TARGETARCH=amd64|arm64`.
