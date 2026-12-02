@@ -170,9 +170,29 @@ impl fmt::Display for ParseErrorKind {
 
 impl std::error::Error for ParseError {}
 
-/// 1-based line number of `position` (a suffix of `input`).
-pub(crate) fn line_of(input: &str, position: &str) -> usize {
-    calculate_line_column(input, position).0
+/// 1-based line numbers of `positions` (suffixes of `input`), in one pass
+/// over `input` however many positions there are. Out-of-range positions
+/// get line 1.
+pub(crate) fn lines_of<'a>(input: &str, positions: impl IntoIterator<Item = &'a str>) -> Vec<usize> {
+    let mut offsets: Vec<(usize, usize)> = positions
+        .into_iter()
+        .enumerate()
+        .map(|(i, position)| {
+            let offset = position.as_ptr() as isize - input.as_ptr() as isize;
+            let offset = if offset < 0 || offset as usize > input.len() { 0 } else { offset as usize };
+            (offset, i)
+        })
+        .collect();
+    offsets.sort_unstable();
+
+    let mut lines = vec![1; offsets.len()];
+    let (mut line, mut scanned) = (1, 0);
+    for (offset, i) in offsets {
+        line += input.as_bytes()[scanned..offset].iter().filter(|&&b| b == b'\n').count();
+        scanned = offset;
+        lines[i] = line;
+    }
+    lines
 }
 
 /// Calculate line and column numbers for a position in the input
@@ -198,9 +218,17 @@ fn extract_context(input: &str, position: &str, max_len: usize) -> String {
         return String::new();
     }
     
-    let start = (offset as usize).saturating_sub(max_len / 2);
-    let end = std::cmp::min(input.len(), offset as usize + max_len / 2);
-    
+    let mut start = (offset as usize).saturating_sub(max_len / 2);
+    let mut end = std::cmp::min(input.len(), offset as usize + max_len / 2);
+    // The byte window may cut through a multi-byte character: widen it to
+    // the nearest character boundaries so slicing cannot panic.
+    while !input.is_char_boundary(start) {
+        start -= 1;
+    }
+    while !input.is_char_boundary(end) {
+        end += 1;
+    }
+
     let context = &input[start..end];
     
     // Clean up the context - replace newlines with ↵ symbol
@@ -304,6 +332,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_lines_of_in_any_order() {
+        let input = "a\nb\nc\nd";
+        let positions = [&input[6..], &input[0..], &input[2..], &input[6..]];
+        assert_eq!(lines_of(input, positions), vec![4, 1, 2, 4]);
+        assert!(lines_of(input, std::iter::empty()).is_empty());
+    }
+
+    #[test]
     fn test_line_column_calculation() {
         let input = "line 1\nline 2\nline 3";
         let position = &input[7..]; // Points to "line 2\nline 3"
@@ -319,6 +355,19 @@ mod tests {
         let context = extract_context(input, position, 20);
         assert!(context.len() <= 20);
         assert!(context.contains("long"));
+    }
+
+    /// Found by fuzzing: the context window must not cut through a
+    /// multi-byte character on either side.
+    #[test]
+    fn test_context_extraction_multibyte() {
+        let input = "ab—cd—ef";
+        for at in (0..=input.len()).filter(|&i| input.is_char_boundary(i)) {
+            for max_len in 0..12 {
+                let _ = extract_context(input, &input[at..], max_len);
+            }
+        }
+        assert!(extract_context(input, &input[5..], 4).contains("—"));
     }
 
     #[test]

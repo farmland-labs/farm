@@ -2,11 +2,18 @@
 
 //! `farm plan` command.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use crate::cmd::structure;
 use farm::vendor::log::info;
 use colored::*;
 
 pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, format: String, verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
+    // Machine output for untrusted Farmfiles: own reading and checks.
+    if format == "structure" {
+        return handle_structure(&farmfile);
+    }
+
     // Read and parse the Farmfile
     let content = std::fs::read_to_string(&farmfile)
         .map_err(|e| format!("❌ Failed to read config file {}: {}", farmfile.display(), e))?;
@@ -128,32 +135,6 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
                 .map_err(|e| format!("Failed to serialize plan to JSON: {}", e))?;
             println!("{}", json);
         }
-        "structure" => {
-            // Safe structural output: only labels, dependencies, variants, and goals.
-            // Deliberately omits tasks/commands which may contain secrets or
-            // embedded environment variables. Designed for machine consumption
-            // (e.g., CI announce, UI discovery).
-            //
-            // Goals map user-facing names to internal operations. Only operations
-            // with a goal are triggerable from the UI.
-            let structure = serde_json::json!({
-                "variants": plan.variants,
-                "operations": plan.operations.iter().map(|op| {
-                    serde_json::json!({
-                        "label": op.label,
-                        "depends": op.depends,
-                        "task_count": op.tasks.len(),
-                        "goal": goals_by_operation.get(op.label.as_str()),
-                        "help": op.help,
-                    })
-                }).collect::<Vec<_>>(),
-                // Skipped (unrecognised) Farmfile content, `[{line, message}]`
-                "warnings": plan.warnings,
-            });
-            let json = serde_json::to_string_pretty(&structure)
-                .map_err(|e| format!("Failed to serialize structure to JSON: {}", e))?;
-            println!("{}", json);
-        }
         _ => {
             return Err(format!("Unknown format: {}. Use 'tree', 'list', 'dot', 'json', or 'structure'", format).into());
         }
@@ -162,3 +143,19 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
     Ok(())
 }
 
+/// `farm plan --format structure`: names only, see [`crate::cmd::structure`].
+fn handle_structure(farmfile: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let (bytes, content) = structure::read_farmfile(farmfile)
+        .map_err(|e| format!("❌ {}: {}", farmfile.display(), e))?;
+    let plan = match crate::cmd::farmfile::parse_farmfile(farmfile, &content) {
+        Ok(plan) => plan,
+        Err(e) => {
+            eprintln!("{}", e);
+            std::process::exit(1);
+        }
+    };
+    let structure = structure::structure(&bytes, &plan)
+        .map_err(|e| format!("❌ {}: {}", farmfile.display(), e))?;
+    println!("{}", serde_json::to_string(&structure)?);
+    Ok(())
+}

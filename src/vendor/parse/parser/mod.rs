@@ -200,9 +200,12 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
         }
     }
 
+    // One pass for all line numbers: a Farmfile can skip many parts.
+    let lines = error::lines_of(input, skipped.iter().map(|s| s.at));
     plan.warnings = skipped
         .into_iter()
-        .map(|s| ParseWarning { line: error::line_of(input, s.at), message: s.message })
+        .zip(lines)
+        .map(|(s, line)| ParseWarning { line, message: s.message })
         .collect();
     for warning in &plan.warnings {
         debug!("Farmfile warning: {}", warning);

@@ -226,12 +226,75 @@ warning: Farmfile has 1 unrecognised part(s), ignored (use --strict to fail):
 Typos are not guessed at: a misspelled `afetr:` is an unknown field, so the
 dependency is dropped and reported. Use `--strict` (or `FARM_STRICT=1`) in CI
 and tests to turn every warning into an error. `farm plan --format structure`
-lists them under `warnings`.
+counts them in `unrecognised` (without their text).
 
 Still hard errors: a missing or unsupported `version:`, a **known** field with
 an invalid value (`after: @@bad`, an empty `work:` block), and semantic errors
 (dependency cycles, unknown `after:` targets, duplicate operations, goals
 pointing to unknown operations).
+
+### Structure output for tools
+
+`farm plan --format structure` prints one line of JSON with the names a
+Farmfile declares, for tools that schedule goals:
+
+```json
+{"schema":1,"farmfile_hash":"sha256:…","variants":["debug","release"],"goals":[{"name":"build"}],"unrecognised":0}
+```
+
+- Names only: operations, dependencies, `help:` texts, commands,
+  environment and skipped content stay out, so no free text from the
+  Farmfile leaves the machine that parsed it.
+- `schema` changes whenever the output for the same Farmfile can change;
+  `farmfile_hash` identifies the Farmfile bytes.
+- Untrusted input is bounded: Farmfiles over 256 KiB are refused before
+  they are read; goal and variant names must match `[A-Za-z0-9_-]{1,128}`,
+  at most 1024 of each.
+- `farm plan` only parses: it never runs `work:` or anything else from the
+  Farmfile, in any format.
+
+### Parser robustness
+
+The Farmfile parser is fuzzed with
+[cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer), feeding it
+arbitrary input and treating any panic, or any input taking longer than
+2 seconds, as a failure. Latest results (December 2026):
+
+| Measure | Result |
+| --- | --- |
+| Inputs parsed | 12.2 million in 10 minutes (~20,000/s) |
+| Code edges covered | 3,066 |
+| Corpus kept | 4,725 distinct inputs |
+| Panics / slow inputs | none |
+| Peak memory | 58 MB |
+
+What fuzzing found and what was fixed:
+
+- **Panic on non-ASCII text near a parse error** (found in the first run,
+  after ~190 inputs): the error message cut its context window through a
+  multi-byte character. Fixed by moving the window to character
+  boundaries, with a regression test.
+- **Quadratic time on many skipped sections or fields**: a 256 KiB
+  Farmfile took up to 16 s to parse. Fixed by computing line numbers in
+  a single pass; every worst case now parses in milliseconds.
+
+Large inputs are covered by a separate test: seven worst-case shapes at
+the 256 KiB limit (one long line, many operations, many unknown sections or
+fields, many variants, a deep `after:` chain, an unterminated continuation)
+must each parse in under 2 seconds. Fuzzing mostly explores smaller inputs.
+
+Fuzzing is evidence, not proof: it shows that a large, coverage-guided
+search found no crash, not that none exists. To run it yourself (nightly
+toolchain):
+
+```bash
+cargo +nightly fuzz run parse_plan fuzz/corpus/parse_plan -- \
+  -max_len=262144 -timeout=2 -max_total_time=600
+```
+
+On macOS, add `-s none` after `run` if the fuzzer hangs at start-up
+(AddressSanitizer incompatibility). The parser has no `unsafe` code, so
+the panic and time checks still apply.
 
 ### <a id="env-section"></a>`[env]` Section
 
@@ -398,6 +461,7 @@ for input gets EOF and fails fast rather than hanging.
 | `farm run <target>` | Run a target and its dependencies |
 | `farm plan` | Display the execution plan |
 | `farm plan --format dot` | Output plan in DOT graph format |
+| `farm plan --format structure` | Names only, as JSON, for tools (see below) |
 | `farm ctx` | Manage contexts (build-state isolation) — see [Contexts](#contexts) |
 | `farm log [goal]` | Show, list or diff the logs of previous runs |
 | `farm replay <goal\|build-id>` | Re-run a build from a preserved run directory |
