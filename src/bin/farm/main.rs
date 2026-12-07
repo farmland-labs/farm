@@ -153,7 +153,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     match args.command {
-        Some(Commands::Run { target, farmfile, variant, farm_dir, build_id, silent, log_output, only, split_streams, no_cache, analyze, track_workspace, track_paths, track_excludes, keep_snapshots, non_interactive }) => {
+        Some(Commands::Run { goal, farmfile, variant, farm_dir, build_id, silent, log_output, only, split_streams, no_cache, analyze, track_workspace, track_paths, track_excludes, keep_snapshots, non_interactive }) => {
             // For subcommands, we can't easily detect if arg was explicitly set via clap
             // So we use a heuristic: if Farmfile != default, it was likely explicitly set
             let explicitly_set = farmfile != Path::new("Farmfile");
@@ -162,7 +162,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let run_args = Args {
                 farmfile,
                 variant,
-                target: Some(target),
+                goal: Some(goal),
                 farm_dir,
                 build_id,
                 silent,

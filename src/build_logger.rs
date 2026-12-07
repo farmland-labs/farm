@@ -79,9 +79,9 @@ pub enum LogMode {
     None,
     /// Output to console stdout/stderr
     Stdout,
-    /// Combined log file: {target}_{variant}.log
+    /// Combined log file: {goal}_{variant}.log
     Combined,
-    /// Split log files: {target}_{variant}_stdout.log and {target}_{variant}_stderr.log
+    /// Split log files: {goal}_{variant}_stdout.log and {goal}_{variant}_stderr.log
     Split,
 }
 
@@ -115,7 +115,7 @@ pub struct BuildLogger {
     stdout_log: Option<SharedWriter>,
     stderr_log: Option<SharedWriter>,
     log_dir: PathBuf,
-    target: String,
+    goal: String,
     variant: String,
     /// This run's tag for farm's own lines (`framing::new_tag`).
     tag: Arc<str>,
@@ -201,7 +201,7 @@ impl BuildLogger {
     /// Create a new BuildLogger
     pub fn new(
         log_dir: &Path,
-        target: &str,
+        goal: &str,
         variant: &str,
         mode: LogMode,
     ) -> Result<Self, String> {
@@ -211,7 +211,7 @@ impl BuildLogger {
             stdout_log: None,
             stderr_log: None,
             log_dir: log_dir.to_path_buf(),
-            target: target.to_string(),
+            goal: goal.to_string(),
             variant: variant.to_string(),
             tag: crate::framing::new_tag().into(),
         };
@@ -219,12 +219,12 @@ impl BuildLogger {
         // Create log files based on mode
         match mode {
             LogMode::Combined => {
-                let path = log_dir.join(format!("{}_{}.log", target, variant));
+                let path = log_dir.join(format!("{}_{}.log", goal, variant));
                 logger.combined_log = Some(Self::create_log_file(&path)?);
             }
             LogMode::Split => {
-                let stdout_path = log_dir.join(format!("{}_{}_stdout.log", target, variant));
-                let stderr_path = log_dir.join(format!("{}_{}_stderr.log", target, variant));
+                let stdout_path = log_dir.join(format!("{}_{}_stdout.log", goal, variant));
+                let stderr_path = log_dir.join(format!("{}_{}_stderr.log", goal, variant));
                 logger.stdout_log = Some(Self::create_log_file(&stdout_path)?);
                 logger.stderr_log = Some(Self::create_log_file(&stderr_path)?);
             }
@@ -235,7 +235,7 @@ impl BuildLogger {
 
         // Every file opens with a tagged line, before any task output, so
         // a reader learns the tag from the file itself.
-        let opening = logger.framed(&format!("log goal={target} variant={variant}"));
+        let opening = logger.framed(&format!("log goal={goal} variant={variant}"));
         logger.write_raw(&opening)?;
         logger.flush()?;
 
@@ -397,12 +397,12 @@ impl BuildLogger {
     pub fn read_combined_log(&self) -> Option<String> {
         match self.mode {
             LogMode::Combined => {
-                let path = self.log_dir.join(format!("{}_{}.log", self.target, self.variant));
+                let path = self.log_dir.join(format!("{}_{}.log", self.goal, self.variant));
                 std::fs::read_to_string(&path).ok()
             }
             LogMode::Split => {
                 // Return stdout log content as the "main" log
-                let path = self.log_dir.join(format!("{}_{}_stdout.log", self.target, self.variant));
+                let path = self.log_dir.join(format!("{}_{}_stdout.log", self.goal, self.variant));
                 std::fs::read_to_string(&path).ok()
             }
             _ => None,
@@ -413,7 +413,7 @@ impl BuildLogger {
     pub fn read_stderr_log(&self) -> Option<String> {
         match self.mode {
             LogMode::Split => {
-                let path = self.log_dir.join(format!("{}_{}_stderr.log", self.target, self.variant));
+                let path = self.log_dir.join(format!("{}_{}_stderr.log", self.goal, self.variant));
                 std::fs::read_to_string(&path).ok()
             }
             _ => None,

@@ -36,13 +36,13 @@ pub(crate) struct Args {
     )]
     pub(crate) variant: String,
 
-    /// The target operation to reach
+    /// The goal to reach (a goal name or an operation label)
     #[arg(
         long,
-        help = "The target operation to reach",
-        add = ArgValueCandidates::new(crate::cmd::completion::target_candidates)
+        help = "The goal to reach: a goal name or an operation label (env: FARM_GOAL)",
+        add = ArgValueCandidates::new(crate::cmd::completion::goal_candidates)
     )]
-    pub(crate) target: Option<String>,
+    pub(crate) goal: Option<String>,
 
     /// Farm runtime directory
     #[arg(
@@ -73,11 +73,11 @@ pub(crate) struct Args {
     )]
     pub(crate) log_output: String,
 
-    /// Run only the specified target without its dependencies
+    /// Run only the specified goal without its dependencies
     #[arg(
         long,
         short = '1',
-        help = "Run only the specified target, skip dependencies"
+        help = "Run only the specified goal, skip dependencies"
     )]
     pub(crate) only: bool,
 
@@ -131,11 +131,11 @@ pub(crate) struct Args {
 
 #[derive(Subcommand, Clone)]
 pub(crate) enum Commands {
-    /// Run a target operation (shortcut for --target)
+    /// Run a goal (shortcut for --goal)
     Run {
-        /// The target operation to run
-        #[arg(add = ArgValueCandidates::new(crate::cmd::completion::target_candidates))]
-        target: String,
+        /// The goal to run (a goal name or an operation label)
+        #[arg(add = ArgValueCandidates::new(crate::cmd::completion::goal_candidates))]
+        goal: String,
 
         /// Farmfile describing the operations and dependencies
         #[arg(
@@ -183,11 +183,11 @@ pub(crate) enum Commands {
         )]
         log_output: String,
 
-        /// Run only the specified target without its dependencies
+        /// Run only the specified goal without its dependencies
         #[arg(
             long,
             short = '1',
-            help = "Run only the specified target, skip dependencies"
+            help = "Run only the specified goal, skip dependencies"
         )]
         only: bool,
 

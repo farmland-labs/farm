@@ -18,9 +18,9 @@ pub(crate) fn handle_analyze_run(
     use farm::cache::{WorkspaceSnapshot, check_diff_coverage, prompt_continue};
     
     let workspace = std::env::current_dir()?;
-    let target = args.target.as_ref().ok_or("No target specified")?;
-    // The target names the snapshot files under `.farm/`.
-    farm::vendor::protocol::ident::validate_name("goal", target)?;
+    let goal = args.goal.as_ref().ok_or("No goal specified")?;
+    // The goal names the snapshot files under `.farm/`.
+    farm::vendor::protocol::ident::validate_name("goal", goal)?;
     farm::farm_dir::check(&workspace.join(".farm"))?;
     
     println!("🔍 Analyze mode: tracking file changes during execution");
@@ -29,11 +29,11 @@ pub(crate) fn handle_analyze_run(
     let content = std::fs::read_to_string(&args.farmfile)?;
     let plan = crate::cmd::farmfile::parse_farmfile(&args.farmfile, &content)?;
     
-    // Find the target operation
+    // Find the goal operation
     let operation = plan.operations
         .iter()
-        .find(|op| op.label == *target)
-        .ok_or(format!("Target '{}' not found in Farmfile", target))?;
+        .find(|op| op.label == *goal)
+        .ok_or(format!("Goal '{}' not found in Farmfile", goal))?;
     
     // Determine what patterns to track
     let patterns: Vec<String> = if track_workspace {
@@ -198,7 +198,7 @@ pub(crate) fn handle_analyze_run(
     // Capture snapshot before execution (reuse enumerated files - no re-scan)
     println!();
     println!("📸 Capturing snapshot (before):");
-    let snap_before_path = workspace.join(".farm").join(format!(".analyze.{}.before.txt", target));
+    let snap_before_path = workspace.join(".farm").join(format!(".analyze.{}.before.txt", goal));
     std::fs::create_dir_all(snap_before_path.parent().unwrap())?;
     
     let snap_before = WorkspaceSnapshot::capture_files(&workspace, &matched_files, &snap_before_path, true)?;
@@ -262,7 +262,7 @@ pub(crate) fn handle_analyze_run(
         });
     }
     
-    let snap_after_path = workspace.join(".farm").join(format!(".analyze.{}.after.txt", target));
+    let snap_after_path = workspace.join(".farm").join(format!(".analyze.{}.after.txt", goal));
     let snap_after = WorkspaceSnapshot::capture_files(&workspace, &after_files, &snap_after_path, true)?;
     println!("✓  Captured {} files", snap_after.file_count());
     
@@ -303,7 +303,7 @@ pub(crate) fn handle_analyze_run(
     
     if !uncovered.is_empty() {
         println!();
-        println!("⚠️  {} modified file(s) not declared in '{}' input:", uncovered.len(), target);
+        println!("⚠️  {} modified file(s) not declared in '{}' input:", uncovered.len(), goal);
         for path in &uncovered[..uncovered.len().min(10)] {
             println!("     ! {}", path.display());
         }
@@ -311,16 +311,16 @@ pub(crate) fn handle_analyze_run(
             println!("     ... and {} more", uncovered.len() - 10);
         }
         println!();
-        println!("💡 If '{}' reads these files, consider adding them to input:", target);
+        println!("💡 If '{}' reads these files, consider adding them to input:", goal);
         println!("   input: <pattern that matches these files>");
     }
     
     // Cleanup temp files (unless --keep-snapshots)
     if keep_snapshots {
         // Save diff to file
-        let diff_path = workspace.join(".farm").join(format!(".analyze.{}.diff.txt", target));
+        let diff_path = workspace.join(".farm").join(format!(".analyze.{}.diff.txt", goal));
         let mut diff_content = String::new();
-        diff_content.push_str(&format!("# Analyze diff for target: {}\n", target));
+        diff_content.push_str(&format!("# Analyze diff for goal: {}\n", goal));
         diff_content.push_str(&format!("# Created:  {} files\n", diff.created.len()));
         diff_content.push_str(&format!("# Modified: {} files\n", diff.modified.len()));
         diff_content.push_str(&format!("# Deleted:  {} files\n\n", diff.deleted.len()));

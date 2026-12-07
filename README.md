@@ -104,7 +104,7 @@ cargo install --path .
 # Show the parsed default Farmfile (no subcommand defaults to `plan`)
 farm
 
-# Run a target (and its dependencies)
+# Run a goal (and its dependencies)
 farm run build
 
 # Run with a specific variant
@@ -113,7 +113,7 @@ farm run build --variant debug
 # Use a specific Farmfile
 farm run build -f Farmfile.dev
 
-# Run only the target, skipping dependencies
+# Run only the goal, skipping dependencies
 farm run build --only
 
 # Run with verbose (debug) logging
@@ -230,7 +230,7 @@ counts them in `unrecognised` (without their text).
 
 Still hard errors: a missing or unsupported `version:`, a **known** field with
 an invalid value (`after: @@bad`, an empty `work:` block), and semantic errors
-(dependency cycles, unknown `after:` targets, duplicate operations, goals
+(dependency cycles, unknown `after:` operations, duplicate operations, goals
 pointing to unknown operations).
 
 ### Structure output for tools
@@ -310,7 +310,7 @@ GREETING=hello world
 ```
 
 Precedence: `[env]` values **override** the caller's shell environment, but the
-reserved `FARM_*` variables farm injects per run (e.g. `FARM_TARGET`,
+reserved `FARM_*` variables farm injects per run (e.g. `FARM_GOAL`,
 `FARM_VARIANT`) always win. `[env]` values are part of every operation's
 cache key: changing one re-runs cached operations. Other variables count only
 when declared via an operation's `env:` line or `[cache] env_key`.
@@ -333,7 +333,7 @@ run, or set explicitly with `--build-id` / `FARM_BUILD_ID`:
 ```
 .farm/run/<build-id>/
 ├── log/
-│   └── <target>_<variant>.log   # streamed build log (combined, default)
+│   └── <goal>_<variant>.log     # streamed build log (combined, default)
 ├── manifest.json                # build metadata (git commit, timing, stages)
 └── work.json                    # used by `farm replay`
 ```
@@ -421,14 +421,16 @@ farm reads these from the environment:
 | `FARM_FARMFILE` | Default Farmfile path (overridden by `-f`) |
 | `FARM_BUILD_ID` | Build ID for run isolation (default: goal name) |
 | `FARM_CTX` | Active context name |
-| `FARM_VARIANT` / `FARM_TARGET` | Default variant / target |
+| `FARM_VARIANT` / `FARM_GOAL` | Default variant / goal |
 | `FARM_STRICT` | `1`/`true`/`yes`: same as `--strict` (fail on unrecognised Farmfile content) |
 | `NO_COLOR` | Disable colored output (e.g. the `farm version` banner) |
 | `RUST_LOG` | Logging level (e.g. `farm=debug`, `farm::cache=debug`) |
 
 During a run, farm also **sets** these for each operation's command:
-`FARM_TARGET`, `FARM_VARIANT`, `FARM_WORKSPACE`, `FARM_DIR`, `FARM_LOG_DIR`
-(plus anything from the `[env]` section). Operations run
+`FARM_GOAL`, `FARM_VARIANT`, `FARM_WORKSPACE`, `FARM_DIR`, `FARM_LOG_DIR`
+(plus anything from the `[env]` section). `FARM_GOAL` is the goal being
+run; farm no longer sets `FARM_TARGET`, and warns when a Farmfile still
+uses it. Operations run
 **non-interactively** — their stdin is `/dev/null`, so a process that prompts
 for input gets EOF and fails fast rather than hanging.
 
@@ -440,25 +442,25 @@ for input gets EOF and fails fast rather than hanging.
 |--------|-------------|
 | `-f, --farmfile` | Path to Farmfile (default: `Farmfile`) |
 | `--variant` | Variant to use for execution (default: `default`) |
-| `--target` | Target operation to reach |
+| `--goal` | Goal to reach (goal name or operation label) |
 | `--farm-dir` | Directory for runtime files (logs, cache) |
 | `--build-id` | Build ID for run isolation (default: goal name) |
 | `--silent` | Suppress real-time task output |
 | `--log-output` | `file` (default), `file-split`, `stdout`, or `none` |
 | `--split-streams` | Keep stdout/stderr separate (may reorder output) |
-| `-1, --only` | Run only the target, skip dependencies |
+| `-1, --only` | Run only the goal, skip dependencies |
 | `-n, --no-cache` | Bypass cache, always re-execute |
 | `--verbose` | Enable debug-level logging |
 | `--strict` | Fail on unrecognised Farmfile content instead of warning (see [Compatibility](#farmfile-compatibility)) |
 | `-V, --version` | Print version (rustc-style) |
-| `--only, -1` | Run only the target, skip dependencies |
+| `--only, -1` | Run only the goal, skip dependencies |
 | `--no-cache, -n` | Bypass cache, always re-execute |
 
 ## Subcommands
 
 | Command | Description |
 |---------|-------------|
-| `farm run <target>` | Run a target and its dependencies |
+| `farm run <goal>` | Run a goal and its dependencies |
 | `farm plan` | Display the execution plan |
 | `farm plan --format dot` | Output plan in DOT graph format |
 | `farm plan --format structure` | Names only, as JSON, for tools (see below) |

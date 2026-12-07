@@ -2,7 +2,7 @@
 
 //! Execution Engine
 //! 
-//! Takes a target stage, resolves dependencies, and executes stages in correct order.
+//! Takes a goal stage, resolves dependencies, and executes stages in correct order.
 //! Supports variant-aware execution with comprehensive logging.
 
 use std::path::PathBuf;
@@ -26,11 +26,11 @@ use crate::vendor::parse::{CacheConfig, EnvValue};
 
 /// Execution context for a build run
 pub struct ExecutionContext {
-    pub target: String,
+    pub goal: String,
     pub variant: String,
     pub workspace: PathBuf,
     pub farm_dir: PathBuf,
-    pub target_dir: PathBuf,
+    pub run_dir: PathBuf,
     pub start_time: SystemTime,
     pub silent: bool,
     pub split_streams: bool,
@@ -197,11 +197,11 @@ impl Executor {
         let logger = BuildLogger::new(&log_dir, goal, variant, log_mode)?;
 
         let mut exec_ctx = ExecutionContext {
-            target: goal.to_string(),
+            goal: goal.to_string(),
             variant: variant.to_string(),
             workspace: self.workspace.clone(),
             farm_dir,
-            target_dir: run_dir,
+            run_dir,
             start_time,
             silent,
             split_streams,
@@ -287,7 +287,7 @@ impl Executor {
         );
         
         // Write manifest.json
-        if let Err(e) = manifest.write_to(&exec_ctx.target_dir) {
+        if let Err(e) = manifest.write_to(&exec_ctx.run_dir) {
             error!(error = %e, "Failed to write manifest");
         }
         
@@ -297,7 +297,7 @@ impl Executor {
             "goal": goal,
             "variant": variant,
         });
-        let work_path = exec_ctx.target_dir.join("work.json");
+        let work_path = exec_ctx.run_dir.join("work.json");
         if let Err(e) = crate::private_fs::write_private(&work_path, serde_json::to_string_pretty(&work_json).unwrap_or_default()) {
             error!(error = %e, "Failed to write work.json");
         }
@@ -305,16 +305,16 @@ impl Executor {
         Ok(result)
     }
     /// Resolve the execution order for stages based on dependencies
-    fn resolve_execution_order(&self, plan: &Plan, target: &str, _variant: &str, skip_deps: bool) -> Result<Vec<Stage>, String> {
-        // Find the target stage (variants are no longer used for filtering)
+    fn resolve_execution_order(&self, plan: &Plan, goal: &str, _variant: &str, skip_deps: bool) -> Result<Vec<Stage>, String> {
+        // Find the goal stage (variants are no longer used for filtering)
         let target_stage = plan.stages.iter()
-            .find(|stage| stage.label == target);
+            .find(|stage| stage.label == goal);
 
         if target_stage.is_none() {
-            return Err(format!("Target stage '{}' not found", target));
+            return Err(format!("Goal '{}' not found", goal));
         }
 
-        // If skip_deps is true, only return the target stage
+        // If skip_deps is true, only return the goal stage
         if skip_deps {
             return Ok(vec![target_stage.unwrap().clone()]);
         }
@@ -323,9 +323,9 @@ impl Executor {
         let topo_order = toposort(plan.get_graph(), None)
             .map_err(|_| "Circular dependency detected in plan")?;
 
-        // Collect all stages that need to be executed (target and its dependencies)
+        // Collect all stages that need to be executed (goal and its dependencies)
         let mut required_stages = HashSet::new();
-        self.collect_required_stages(plan, target, &mut required_stages);
+        self.collect_required_stages(plan, goal, &mut required_stages);
 
         // Filter topological order to only include required stages
         let mut execution_order = Vec::new();
@@ -543,7 +543,7 @@ impl Executor {
             env.map.insert(key.clone().into(), value.clone().into());
         }
         env.map.insert("FARM_VARIANT".into(), exec_ctx.variant.clone().into());
-        env.map.insert("FARM_TARGET".into(), exec_ctx.target.clone().into());
+        env.map.insert("FARM_GOAL".into(), exec_ctx.goal.clone().into());
         env.map.insert("FARM_WORKSPACE".into(), exec_ctx.workspace.to_string_lossy().to_string().into());
         env.map.insert("FARM_DIR".into(), exec_ctx.farm_dir.to_string_lossy().to_string().into());
         env.map.insert("FARM_LOG_DIR".into(), exec_ctx.logger.log_dir().to_string_lossy().to_string().into());
@@ -758,14 +758,14 @@ mod tests {
         
         // Set all farm environment variables
         env.map.insert("FARM_VARIANT".into(), "debug".into());
-        env.map.insert("FARM_TARGET".into(), "build".into());
+        env.map.insert("FARM_GOAL".into(), "build".into());
         env.map.insert("FARM_WORKSPACE".into(), "/data/farm/work".into());
         env.map.insert("FARM_DIR".into(), "/data/farm/work/.farm".into());
         env.map.insert("FARM_LOG_DIR".into(), "/data/farm/work/.farm/debug/logs".into());
         
         // Verify all variables are set correctly
         assert_eq!(env.map.get(&OsString::from("FARM_VARIANT")).unwrap(), &OsString::from("debug"), "FARM_VARIANT should be set");
-        assert_eq!(env.map.get(&OsString::from("FARM_TARGET")).unwrap(), &OsString::from("build"), "FARM_TARGET should be set");
+        assert_eq!(env.map.get(&OsString::from("FARM_GOAL")).unwrap(), &OsString::from("build"), "FARM_GOAL should be set");
         assert_eq!(env.map.get(&OsString::from("FARM_WORKSPACE")).unwrap(), &OsString::from("/data/farm/work"), "FARM_WORKSPACE should be set");
         assert_eq!(env.map.get(&OsString::from("FARM_DIR")).unwrap(), &OsString::from("/data/farm/work/.farm"), "FARM_DIR should be set");
         assert_eq!(env.map.get(&OsString::from("FARM_LOG_DIR")).unwrap(), &OsString::from("/data/farm/work/.farm/debug/logs"), "FARM_LOG_DIR should be set");

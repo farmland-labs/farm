@@ -52,7 +52,7 @@ fn isolate_test_env() {
             "FARM_BUILD_ID",
             "FARM_FARMFILE",
             "FARM_VARIANT",
-            "FARM_TARGET",
+            "FARM_GOAL",
         ] {
             std::env::remove_var(var);
         }

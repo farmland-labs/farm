@@ -90,8 +90,8 @@ pub struct VcsHint {
 /// Immutable after invocation - used for CI replay
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Goal {
-    /// Target operation to achieve
-    pub target: String,
+    /// Goal name or operation label to achieve
+    pub name: String,
     /// Optional variant
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
@@ -105,9 +105,9 @@ pub struct Goal {
 }
 
 impl Goal {
-    pub fn new(target: &str, variant: Option<&str>, farmfile: &str, vcs_hint: Option<VcsHint>) -> Self {
+    pub fn new(name: &str, variant: Option<&str>, farmfile: &str, vcs_hint: Option<VcsHint>) -> Self {
         Self {
-            target: target.to_string(),
+            name: name.to_string(),
             variant: variant.map(|s| s.to_string()),
             farmfile: farmfile.to_string(),
             invoked_at: Utc::now(),

@@ -101,7 +101,7 @@ pub(crate) fn handle_branch_list(long: bool) -> std::result::Result<(), Box<dyn 
                     "{}{} → {}:{} (vcs: {}, invoked: {})",
                     marker,
                     name,
-                    g.target,
+                    g.name,
                     variant_str,
                     vcs_info,
                     g.invoked_at.format("%Y-%m-%d %H:%M")
@@ -214,7 +214,7 @@ pub(crate) fn handle_branch_show(format: String) -> std::result::Result<(), Box<
                 println!("  Directory: {}", ctx.ctx_dir.display());
                 if let Some(goal) = context::read_goal(&ctx)? {
                     let variant_str = goal.variant.as_deref().unwrap_or("");
-                    println!("  Goal:      {}:{}", goal.target, variant_str);
+                    println!("  Goal:      {}:{}", goal.name, variant_str);
                     if let Some(ref vcs) = goal.vcs_hint {
                         println!(
                             "  VCS:       {}:{}",

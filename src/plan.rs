@@ -126,14 +126,14 @@ impl Plan {
         Ok(())
     }
 
-    /// Resolve a target string to an operation label.
-    /// If target is a goal name, returns the corresponding operation label.
-    /// Otherwise returns the target unchanged (assumed to be an operation label).
-    pub fn resolve_target(&self, target: &str) -> String {
-        if let Some(operation) = self.goals.get(target) {
+    /// Resolve a goal string to an operation label.
+    /// If goal is a goal name, returns the corresponding operation label.
+    /// Otherwise returns the goal unchanged (assumed to be an operation label).
+    pub fn resolve_goal(&self, goal: &str) -> String {
+        if let Some(operation) = self.goals.get(goal) {
             operation.clone()
         } else {
-            target.to_string()
+            goal.to_string()
         }
     }
 

@@ -18,7 +18,7 @@ use tempfile::TempDir;
 fn isolate_test_env() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        for var in ["FARM_CTX", "FARM_WORKSPACE", "FARM_OPS_DIR", "FARM_BUILD_ID", "FARM_FARMFILE", "FARM_VARIANT", "FARM_TARGET"] {
+        for var in ["FARM_CTX", "FARM_WORKSPACE", "FARM_OPS_DIR", "FARM_BUILD_ID", "FARM_FARMFILE", "FARM_VARIANT", "FARM_GOAL"] {
             std::env::remove_var(var);
         }
     });

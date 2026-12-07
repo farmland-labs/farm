@@ -349,6 +349,7 @@ mod tests {
         assert!(!is_secret_var("DATABASE_HOST"));
         assert!(!is_secret_var("API_ENDPOINT"));
         assert!(!is_secret_var("LOG_LEVEL"));
+        assert!(!is_secret_var("FARM_GOAL"));
         assert!(!is_secret_var("FARM_TARGET"));
     }
     
