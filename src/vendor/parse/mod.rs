@@ -48,6 +48,6 @@ pub mod task;
 pub mod parser;
 pub mod pattern;
 
-pub use plan::{Plan, Operation, EnvValue, CacheConfig};
+pub use plan::{Plan, Operation, EnvValue, CacheConfig, TargetDecl};
 pub use task::Task;
 pub use parser::{parse_plan, ParseError, ParseErrorKind, ParseWarning};

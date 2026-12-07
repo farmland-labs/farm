@@ -99,6 +99,7 @@ pub fn check_dependency_declarations(plan: &Plan, stages: &[String]) -> Dependen
         inputs: vec![],
         outputs: vec![],
         declared_env: std::collections::HashMap::new(),
+        requires_host: None,
         plugin_metadata: std::collections::HashMap::new(),
     };
     

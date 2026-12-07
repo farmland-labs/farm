@@ -44,6 +44,14 @@ pub(crate) struct Args {
     )]
     pub(crate) goal: Option<String>,
 
+    /// Target platform to build
+    #[arg(
+        long,
+        help = "Target platform to build, e.g. linux-x86_64 (default: the host, or the [target] entry native to it)",
+        add = ArgValueCandidates::new(crate::cmd::completion::target_candidates)
+    )]
+    pub(crate) target: Option<String>,
+
     /// Farm runtime directory
     #[arg(
         long,
@@ -136,6 +144,14 @@ pub(crate) enum Commands {
         /// The goal to run (a goal name or an operation label)
         #[arg(add = ArgValueCandidates::new(crate::cmd::completion::goal_candidates))]
         goal: String,
+
+        /// Target platform to build
+        #[arg(
+            long,
+            help = "Target platform to build, e.g. linux-x86_64 (default: the host, or the [target] entry native to it)",
+            add = ArgValueCandidates::new(crate::cmd::completion::target_candidates)
+        )]
+        target: Option<String>,
 
         /// Farmfile describing the operations and dependencies
         #[arg(
@@ -384,6 +400,18 @@ EXAMPLES:
         command: Option<CacheCommands>,
     },
     
+    /// List the Farmfile's targets and which of them this host can build
+    Targets {
+        /// Farmfile describing the operations and dependencies
+        #[arg(
+            long,
+            short = 'f',
+            default_value = "Farmfile",
+            help = "Path to the Farm operation file (env: FARM_FARMFILE)"
+        )]
+        farmfile: PathBuf,
+    },
+
     /// Show version information and banner
     Version,
 

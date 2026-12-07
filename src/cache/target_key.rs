@@ -6,6 +6,10 @@
 //! - Input files (content hash of files matching glob patterns)
 //! - Command to execute
 //! - Declared environment variables
+//! - The run's [`KeyScope`]: variant, target platform and host platform
+//!
+//! ("Target key" names the cached operation result; the *target platform*
+//! is one part of its scope.)
 //!
 //! File hashing is parallelized using rayon for performance with large file sets.
 //! Determinism is guaranteed by sorting files before combining hashes.
@@ -46,6 +50,19 @@ impl std::fmt::Display for TargetKey {
     }
 }
 
+/// What a run is built for, beyond its inputs. Every part is in the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyScope<'a> {
+    /// Build variant (`FARM_VARIANT`)
+    pub variant: &'a str,
+    /// Target platform (`FARM_TARGET`)
+    pub target: &'a str,
+    /// Host platform (`FARM_HOST`). In the key because tools are host
+    /// binaries: a shared cache must not hand an output built on one host
+    /// to a build on another.
+    pub host: &'a str,
+}
+
 /// Compute a target key from operation inputs
 ///
 /// # Arguments
@@ -54,6 +71,7 @@ impl std::fmt::Display for TargetKey {
 /// * `command` - The command to execute
 /// * `declared_env` - Environment variables declared in the Farmfile
 /// * `stage_name` - Name of the stage (for logging)
+/// * `scope` - Variant, target and host of the run
 ///
 /// # Returns
 /// - `Ok(Some(TargetKey))` - valid inputs, here's the key for cache lookup
@@ -65,9 +83,10 @@ pub fn compute_target_key(
     command: &str,
     declared_env: &HashMap<String, EnvValue>,
     stage_name: &str,
-    variant: &str,
+    scope: &KeyScope<'_>,
 ) -> Result<Option<TargetKey>, String> {
-    debug!(stage = %stage_name, inputs = inputs.len(), variant = %variant, "Computing target key");
+    let KeyScope { variant, target, host } = *scope;
+    debug!(stage = %stage_name, inputs = inputs.len(), variant = %variant, target = %target, host = %host, "Computing target key");
     trace!("  workspace: {}", workspace.display());
     trace!("  inputs: {:?}", inputs);
     trace!("  command: {}", command);
@@ -92,8 +111,13 @@ pub fn compute_target_key(
     let variant_hash = sha256_string(variant);
     trace!("  variant_hash: {}", &variant_hash[..16.min(variant_hash.len())]);
     
-    // Combine all hashes (including variant)
-    let combined = format!("{}{}{}{}", inputs_hash, command_hash, env_hash, variant_hash);
+    // Hash target and host: the same inputs built for another platform, or
+    // on another host, are another output
+    let platform_hash = sha256_string(&format!("{target}\n{host}"));
+    trace!("  platform_hash: {}", &platform_hash[..16.min(platform_hash.len())]);
+
+    // Combine all hashes (including variant, target and host)
+    let combined = format!("{}{}{}{}{}", inputs_hash, command_hash, env_hash, variant_hash, platform_hash);
     let key = sha256_string(&combined);
     
     debug!(stage = %stage_name, key = %&key[..16.min(key.len())], "Computed target key");
@@ -316,6 +340,10 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    fn scope(variant: &str) -> KeyScope<'_> {
+        KeyScope { variant, target: "linux-x86_64", host: "linux-x86_64" }
+    }
     
     // ========================================================================
     // Basic Hash Tests
@@ -520,8 +548,7 @@ mod tests {
             &["*.nonexistent".to_string()],
             "echo hello",
             &env,
-            "test-stage",
-            "default",
+            "test-stage", &scope("default"),
         ).unwrap();
         
         assert!(result.is_none(), 
@@ -687,8 +714,8 @@ mod tests {
         let env = HashMap::new();
         let inputs = vec!["src.rs".to_string()];
         
-        let key1 = compute_target_key(temp.path(), &inputs, "cargo build", &env, "build", "default").unwrap().unwrap();
-        let key2 = compute_target_key(temp.path(), &inputs, "cargo build --release", &env, "build", "default").unwrap().unwrap();
+        let key1 = compute_target_key(temp.path(), &inputs, "cargo build", &env, "build", &scope("default")).unwrap().unwrap();
+        let key2 = compute_target_key(temp.path(), &inputs, "cargo build --release", &env, "build", &scope("default")).unwrap().unwrap();
         
         assert_ne!(key1.key, key2.key, "Different command should produce different key");
         assert_ne!(key1.command_hash, key2.command_hash);
@@ -704,8 +731,8 @@ mod tests {
         let env = HashMap::new();
         let inputs = vec!["src.rs".to_string()];
         
-        let key1 = compute_target_key(temp.path(), &inputs, "echo hello", &env, "test", "default").unwrap().unwrap();
-        let key2 = compute_target_key(temp.path(), &inputs, "echo  hello", &env, "test", "default").unwrap().unwrap();
+        let key1 = compute_target_key(temp.path(), &inputs, "echo hello", &env, "test", &scope("default")).unwrap().unwrap();
+        let key2 = compute_target_key(temp.path(), &inputs, "echo  hello", &env, "test", &scope("default")).unwrap().unwrap();
         
         assert_ne!(key1.command_hash, key2.command_hash, 
             "Whitespace differences in command should produce different hash");
@@ -715,6 +742,21 @@ mod tests {
     // Target Key Composition Tests
     // ========================================================================
     
+    #[test]
+    fn test_key_includes_target_and_host() {
+        let temp = TempDir::new().unwrap();
+        fs::write(temp.path().join("main.c"), "int main;").unwrap();
+        let env = HashMap::new();
+        let key = |target, host| {
+            let scope = KeyScope { variant: "default", target, host };
+            compute_target_key(temp.path(), &["main.c".to_string()], "cc", &env, "compile", &scope).unwrap().unwrap().key
+        };
+        let native = key("linux-x86_64", "linux-x86_64");
+        assert_ne!(native, key("linux-aarch64", "linux-x86_64"), "another target is another output");
+        assert_ne!(native, key("linux-x86_64", "macos-aarch64"), "another host is another output");
+        assert_eq!(native, key("linux-x86_64", "linux-x86_64"));
+    }
+
     #[test]
     fn test_compute_target_key() {
         let temp = TempDir::new().unwrap();
@@ -729,8 +771,7 @@ mod tests {
             &["src.rs".to_string()],
             "cargo build",
             &env,
-            "build",
-            "default",
+            "build", &scope("default"),
         ).unwrap().unwrap();
         
         assert_eq!(key.key.len(), 64);
@@ -747,8 +788,8 @@ mod tests {
         
         let env = HashMap::new();
         
-        let key1 = compute_target_key(temp.path(), &["main.c".to_string()], "gcc", &env, "compile", "default").unwrap().unwrap();
-        let key2 = compute_target_key(temp.path(), &["main.c".to_string()], "gcc", &env, "compile", "default").unwrap().unwrap();
+        let key1 = compute_target_key(temp.path(), &["main.c".to_string()], "gcc", &env, "compile", &scope("default")).unwrap().unwrap();
+        let key2 = compute_target_key(temp.path(), &["main.c".to_string()], "gcc", &env, "compile", &scope("default")).unwrap().unwrap();
         
         assert_eq!(key1, key2, "Same inputs should produce identical target keys");
     }
@@ -765,8 +806,8 @@ mod tests {
         env2.insert("RUSTFLAGS".to_string(), EnvValue::Explicit("-O3".to_string()));
         
         let inputs = vec!["src.rs".to_string()];
-        let key1 = compute_target_key(temp.path(), &inputs, "cargo build", &env1, "build", "default").unwrap().unwrap();
-        let key2 = compute_target_key(temp.path(), &inputs, "cargo build", &env2, "build", "default").unwrap().unwrap();
+        let key1 = compute_target_key(temp.path(), &inputs, "cargo build", &env1, "build", &scope("default")).unwrap().unwrap();
+        let key2 = compute_target_key(temp.path(), &inputs, "cargo build", &env2, "build", &scope("default")).unwrap().unwrap();
         
         assert_ne!(key1.key, key2.key, "Different env should produce different key");
         assert_ne!(key1.env_hash, key2.env_hash);

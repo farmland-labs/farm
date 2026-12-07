@@ -52,7 +52,7 @@ fn work_single_line(input: &str) -> IResult<&str, String> {
     // Field names / directives that should NEVER be swallowed as a work
     // continuation, even when accidentally indented.
     const FIELD_PREFIXES: &[&str] = &[
-        "work:", "after:", "help:", "input:", "output:", "env:", "variant:",
+        "work:", "after:", "help:", "input:", "output:", "env:", "variant:", "requires_host:",
         "//!", "//", "#",
     ];
 
@@ -177,6 +177,30 @@ pub fn work_line(input: &str) -> IResult<&str, String> {
 pub fn help_line(input: &str) -> IResult<&str, String> {
     let (input, (_, _, text)) = (tag("help:"), space1, line_until_end).parse(input)?;
     Ok((input, text.trim().to_string()))
+}
+
+/// `requires_host_line` parses the host pattern an operation needs. The
+/// value is a single host pattern (see `crate::vendor::protocol::platform`) and is
+/// returned in canonical form; anything else does not parse, which makes
+/// it a hard error (a known field with an invalid value).
+///
+/// # Examples
+/// ```text
+///     requires_host: macos-*      =>  "macos-*"
+///     requires_host: darwin-arm64 =>  "macos-aarch64"
+/// ```
+// TODO: accept a list (any of) once a project needs it; crew then has to
+//       keep the per-operation grouping instead of a flat list per goal.
+pub fn requires_host_line(input: &str) -> IResult<&str, String> {
+    use nom::bytes::complete::take_till1;
+    use nom::combinator::map_res;
+
+    let pattern = map_res(take_till1(|c: char| c.is_whitespace()), |p: &str| {
+        crate::vendor::protocol::platform::HostPattern::parse(p).map(|p| p.to_string())
+    });
+    let (input, (_, _, pattern, _, _)) =
+        (tag("requires_host:"), space1, pattern, space0, line_ending).parse(input)?;
+    Ok((input, pattern))
 }
 
 /// `after_line` parses the dependency-operations list. Two equivalent forms
@@ -407,9 +431,10 @@ fn parse_list_field<'a>(field_tag: &str, input: &'a str) -> IResult<&'a str, Vec
     
     let (input, _) = tag(field_tag)(input)?;
     
-    // Pattern chars: alphanumeric, underscore, hyphen, dot, slash, asterisk, curly braces
+    // Pattern chars: alphanumeric, underscore, hyphen, dot, slash, asterisk, curly braces,
+    // and `$` for `${FARM_TARGET}` (the only expansion, see `crate::vendor::parse::pattern`)
     let pattern_char = |c: char| {
-        c.is_alphanumeric() || c == '_' || c == '-' || c == '.' || c == '/' || c == '*' || c == '{' || c == '}'
+        c.is_alphanumeric() || c == '_' || c == '-' || c == '.' || c == '/' || c == '*' || c == '{' || c == '}' || c == '$'
     };
     
     // Peek: check if next non-space character is newline (multi-line) or content (single-line)

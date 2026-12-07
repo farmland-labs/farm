@@ -110,6 +110,12 @@ farm run build
 # Run with a specific variant
 farm run build --variant debug
 
+# Build for another target platform (listed in the Farmfile's [target] section)
+farm run build --target linux-x86_64-musl
+
+# Which targets does the Farmfile declare, and which can this machine build?
+farm targets
+
 # Use a specific Farmfile
 farm run build -f Farmfile.dev
 
@@ -146,6 +152,13 @@ version: 1
 [variant]
 debug
 release
+
+# Target platforms this project can build (selected with --target).
+# Optional: without it, the only target is this machine.
+[target]
+linux-x86_64
+macos-aarch64
+windows-x86_64: linux-x86_64
 
 # Environment variables injected into EVERY operation's command.
 [env]
@@ -187,10 +200,11 @@ Section reference:
 | Section | Purpose |
 |---------|---------|
 | `[variant]` | Build variants selectable via `--variant` |
+| `[target]` | Target platforms and the hosts that can cross-build them (see [Targets and hosts](#targets)) |
 | `[env]` | Env vars set for all operations (see [`[env]` Section](#env-section)) |
 | `[goal]` | Friendly goal names → operation labels |
 | `[cache]` | Global cache config (see [`[cache]` Configuration Section](#cache-configuration-section)) |
-| `[.<name>]` / `[operation.<name>]` | An operation: `work:`, `after:`, `help:`, `input:`, `output:`, `env:`, `variant:` (see [Operations](#operations)) |
+| `[.<name>]` / `[operation.<name>]` | An operation: `work:`, `after:`, `help:`, `input:`, `output:`, `env:`, `variant:`, `requires_host:` (see [Operations](#operations)) |
 
 ### <a id="operations"></a>Operations
 
@@ -205,8 +219,85 @@ drops the keyword. Fields:
 | `help: <text>` | One-line description, shown in `farm plan` (`goal -> operation  # text`) and in shell completion. |
 | `input:` / `output:` | Glob patterns (comma-separated or one per indented line). A `!` prefix excludes: a file is selected if it matches an include and no exclude, e.g. `!firmware/**`. `!dir/` is short for `!dir/**`. A list of only excludes is an error. Note `*` does not cross `/`; use `dir/**/*` for all files below `dir`, or the shorthand `dir/` (a trailing `/` means everything below the directory, at any depth; the root `/` alone is not expanded). |
 | `env: KEY, KEY=value` | Env that is part of the cache key (see [Target Cache](#target-cache-system)). |
+| `requires_host: <pattern>` | The host this operation needs, e.g. `macos-*`. A run that includes it fails before anything runs on another host (see [Targets and hosts](#targets)). |
+
+In `input:` and `output:`, `${FARM_TARGET}` is replaced by the run's target
+platform, so each target's files get their own path:
+`output: dist/${FARM_TARGET}/app`. It is the only expansion; any other `$`
+in a pattern is an error.
 
 Farmfile comments (`//`, `#`) are whole-line only.
+
+### <a id="targets"></a>Targets and hosts
+
+A build is identified by **goal × variant × target**. The *target* is the
+platform a build produces; the *host* is the machine it runs on, detected
+by farm. Both are platform names: `<os>-<arch>[-<abi>]`, lowercase, e.g.
+`linux-x86_64`, `linux-x86_64-musl`, `macos-aarch64`, `wasi-wasm32`. The
+spelling follows Rust's `std::env::consts`, but the names are not compiler
+triples, and new ones need no farm release. `amd64`/`x64`, `arm64`,
+`darwin`/`osx` and `win` are accepted and normalized.
+
+```toml
+[target]
+linux-x86_64
+linux-x86_64-musl
+macos-aarch64
+macos-x86_64:   macos-aarch64
+windows-x86_64: linux-x86_64
+wasi-wasm32:    linux-*, macos-*
+```
+
+Each line is a target, optionally followed by the extra hosts that can
+cross-build it (`*` is allowed for a part: `linux-*`, `*-aarch64`, `*`).
+The native host is always allowed and never listed. A build is *native*
+when the host's os and arch are the target's; the abi is ignored, so
+`linux-x86_64-musl` is native on `linux-x86_64`.
+
+- **No `[target]` section:** the only target is the host. `--target` other
+  than the host is an error.
+- **`[target]` present:** `--target` must be one of the listed names.
+  Without `--target`, farm builds the one listed target that is native to
+  this host; if none or several are, it stops and lists the choices.
+- **Hostless targets** (`wasi-wasm32`, `none-thumbv7em`, or a project's own
+  name) have no native host, so they must list the hosts that build them.
+- **`requires_host:`** on an operation is a check, not a filter: if a run
+  includes the operation and the host does not match, the run fails before
+  any operation runs.
+
+Every check happens before anything runs:
+
+```text
+$ farm run build --target linux-x86_64        # on a Mac
+❌ linux-x86_64 cannot be built on macos-aarch64 (allowed hosts: linux-x86_64)
+
+$ farm targets
+host: macos-aarch64
+  linux-x86_64         not on this host (allowed: linux-x86_64)
+  macos-aarch64        native
+  macos-x86_64         cross (allowed: macos-aarch64)
+```
+
+farm does not know any compiler: it passes the names to the operations
+(`FARM_TARGET`, `FARM_TARGET_OS` … see [Environment
+Variables](#environment-variables)), and the project's scripts map them to
+their tools (a Rust triple, a Docker platform, …):
+
+```toml
+[.build_app]
+input: src/**, Cargo.toml, Cargo.lock
+output: dist/${FARM_TARGET}/app
+work:
+    case "$FARM_TARGET" in
+      linux-x86_64)  t=x86_64-unknown-linux-gnu ;;
+      macos-aarch64) t=aarch64-apple-darwin ;;
+    esac
+    cargo build --release --target "$t"
+    mkdir -p "dist/$FARM_TARGET" && cp "target/$t/release/app" "dist/$FARM_TARGET/"
+```
+
+The target and the host are part of every cache key, so one workspace keeps
+all targets warm instead of overwriting one output path.
 
 ### <a id="farmfile-compatibility"></a>Compatibility: unknown content is ignored
 
@@ -239,17 +330,22 @@ pointing to unknown operations).
 Farmfile declares, for tools that schedule goals:
 
 ```json
-{"schema":1,"farmfile_hash":"sha256:…","variants":["debug","release"],"goals":[{"name":"build"}],"unrecognised":0}
+{"schema":2,"farmfile_hash":"sha256:…","variants":["debug","release"],"targets":[{"name":"linux-x86_64","hosts":[]},{"name":"windows-x86_64","hosts":["linux-x86_64"]}],"goals":[{"name":"build","requires_host":[]},{"name":"sign","requires_host":["macos-*"]}],"unrecognised":0}
 ```
 
 - Names only: operations, dependencies, `help:` texts, commands,
   environment and skipped content stay out, so no free text from the
   Farmfile leaves the machine that parsed it.
+- `targets` is empty without a `[target]` section. A goal's
+  `requires_host` lists the patterns of every operation it runs, with its
+  dependencies; a host must match all of them. Host lists and
+  `requires_host` are reported, never evaluated, so the output does not
+  depend on the machine that produced it.
 - `schema` changes whenever the output for the same Farmfile can change;
   `farmfile_hash` identifies the Farmfile bytes.
 - Untrusted input is bounded: Farmfiles over 256 KiB are refused before
   they are read; goal and variant names must match `[A-Za-z0-9_-]{1,128}`,
-  at most 1024 of each.
+  targets and host patterns the platform grammar, at most 1024 of each.
 - `farm plan` only parses: it never runs `work:` or anything else from the
   Farmfile, in any format.
 
@@ -333,7 +429,7 @@ run, or set explicitly with `--build-id` / `FARM_BUILD_ID`:
 ```
 .farm/run/<build-id>/
 ├── log/
-│   └── <goal>_<variant>.log     # streamed build log (combined, default)
+│   └── <goal>_<variant>_<target>.log   # streamed build log (combined, default)
 ├── manifest.json                # build metadata (git commit, timing, stages)
 └── work.json                    # used by `farm replay`
 ```
@@ -350,8 +446,8 @@ note before any step line that only looks like one. The tag is a reading
 aid, not a security boundary. It is only written to the log file;
 farm's console output is unchanged.
 
-Run history is bounded automatically: the last 5 runs per goal and variant are
-kept, anything older than 7 days is discarded, and the most recent *failure*
+Run history is bounded automatically: the last 5 runs per goal, variant and
+target are kept, anything older than 7 days is discarded, and the most recent *failure*
 always survives — the run you most likely want to read is the one plain
 keep-the-last-5 would throw away.
 
@@ -426,11 +522,23 @@ farm reads these from the environment:
 | `NO_COLOR` | Disable colored output (e.g. the `farm version` banner) |
 | `RUST_LOG` | Logging level (e.g. `farm=debug`, `farm::cache=debug`) |
 
-During a run, farm also **sets** these for each operation's command:
-`FARM_GOAL`, `FARM_VARIANT`, `FARM_WORKSPACE`, `FARM_DIR`, `FARM_LOG_DIR`
-(plus anything from the `[env]` section). `FARM_GOAL` is the goal being
-run; farm no longer sets `FARM_TARGET`, and warns when a Farmfile still
-uses it. Operations run
+During a run, farm also **sets** these for each operation's command
+(plus anything from the `[env]` section, which cannot override them):
+
+| Variable | Example |
+|----------|---------|
+| `FARM_GOAL` | `build` |
+| `FARM_VARIANT` | `release` |
+| `FARM_TARGET` | `linux-x86_64-musl` |
+| `FARM_TARGET_OS` / `FARM_TARGET_ARCH` / `FARM_TARGET_ABI` | `linux` / `x86_64` / `musl` (empty if none) |
+| `FARM_HOST` | `linux-x86_64` |
+| `FARM_HOST_OS` / `FARM_HOST_ARCH` | `linux` / `x86_64` |
+| `FARM_CROSS` | `1` for a cross build, `0` for native |
+| `FARM_WORKSPACE`, `FARM_DIR`, `FARM_LOG_DIR` | paths of the workspace, `.farm/` and the run's log directory |
+
+`FARM_TARGET` is the target platform, not the goal (that is `FARM_GOAL`).
+A Farmfile without a `[target]` section that still reads `FARM_TARGET` gets
+a warning, since it may have meant the goal. Operations run
 **non-interactively** — their stdin is `/dev/null`, so a process that prompts
 for input gets EOF and fails fast rather than hanging.
 
@@ -443,6 +551,7 @@ for input gets EOF and fails fast rather than hanging.
 | `-f, --farmfile` | Path to Farmfile (default: `Farmfile`) |
 | `--variant` | Variant to use for execution (default: `default`) |
 | `--goal` | Goal to reach (goal name or operation label) |
+| `--target` | Target platform to build (default: the host, or the `[target]` entry native to it) |
 | `--farm-dir` | Directory for runtime files (logs, cache) |
 | `--build-id` | Build ID for run isolation (default: goal name) |
 | `--silent` | Suppress real-time task output |
@@ -464,6 +573,7 @@ for input gets EOF and fails fast rather than hanging.
 | `farm plan` | Display the execution plan |
 | `farm plan --format dot` | Output plan in DOT graph format |
 | `farm plan --format structure` | Names only, as JSON, for tools (see below) |
+| `farm targets` | List the Farmfile's targets and which of them this host can build |
 | `farm ctx` | Manage contexts (build-state isolation) — see [Contexts](#contexts) |
 | `farm log [goal]` | Show, list or diff the logs of previous runs |
 | `farm replay <goal\|build-id>` | Re-run a build from a preserved run directory |
@@ -643,10 +753,13 @@ Here, Farm determines "should we run `cargo build` at all?" based on content has
 A **target key** uniquely identifies a build configuration. It is computed as:
 
 ```
-target_key = SHA256(inputs_hash + command_hash + env_hash + variant_hash)
+target_key = SHA256(inputs_hash + command_hash + env_hash + variant_hash + platform_hash)
 ```
 
 The `variant_hash` ensures different `--variant` builds never share a key.
+The `platform_hash` covers the target platform and the host: another target
+is another output, and since tools are host binaries, an output built on one
+host is never reused for a build on another.
 
 #### 1. `inputs_hash` — Hash of Input File Contents
 
@@ -903,9 +1016,8 @@ Configure cache behavior at the Farmfile level with a `[cache]` section:
 max_size: 10GB
 
 # Environment variables that always influence cache key
-# (cross-platform builds need different cache entries)
+# (the target platform and the host are always in the key already)
 env_key:
-    FARM_PLATFORM      # e.g., "linux-x86_64", "darwin-arm64"
     RUST_TARGET        # e.g., "x86_64-unknown-linux-musl"
     CC                 # Compiler matters for native builds
 
@@ -922,7 +1034,9 @@ ttl: 30d
 
 #### Platform-Specific Cache Keys
 
-When building for multiple platforms, cache keys must differ to avoid serving the wrong artifacts:
+When building for multiple platforms, cache keys must differ to avoid serving the wrong artifacts.
+The target platform and the host are always part of the key (see [Targets and hosts](#targets));
+these add anything else that matters, such as the toolchain:
 
 - **`env_key`**: Named env vars that must match for cache hit
 - **`env_command`**: Commands whose output is hashed into cache key

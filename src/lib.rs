@@ -62,6 +62,7 @@ pub mod private_fs;
 pub mod farm_dir;
 pub mod task;
 pub mod stage;
+pub mod target;
 pub mod plan;
 pub mod build_logger;
 pub mod context;

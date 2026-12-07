@@ -79,10 +79,18 @@ pub enum LogMode {
     None,
     /// Output to console stdout/stderr
     Stdout,
-    /// Combined log file: {goal}_{variant}.log
+    /// Combined log file: {goal}_{variant}_{target}.log
     Combined,
-    /// Split log files: {goal}_{variant}_stdout.log and {goal}_{variant}_stderr.log
+    /// Split log files: {goal}_{variant}_{target}_stdout.log and {goal}_{variant}_{target}_stderr.log
     Split,
+}
+
+/// File name stem of a run's log files: `{goal}_{variant}_{target}`. The
+/// combined log is `<stem>.log`, the split pair `<stem>_stdout.log` and
+/// `<stem>_stderr.log`. Callers pass validated names only (they become a
+/// path).
+pub fn log_stem(goal: &str, variant: &str, target: &str) -> String {
+    format!("{goal}_{variant}_{target}")
 }
 
 impl LogMode {
@@ -115,8 +123,8 @@ pub struct BuildLogger {
     stdout_log: Option<SharedWriter>,
     stderr_log: Option<SharedWriter>,
     log_dir: PathBuf,
-    goal: String,
-    variant: String,
+    /// Log file name stem, see [`log_stem`]
+    stem: String,
     /// This run's tag for farm's own lines (`framing::new_tag`).
     tag: Arc<str>,
 }
@@ -203,28 +211,29 @@ impl BuildLogger {
         log_dir: &Path,
         goal: &str,
         variant: &str,
+        target: &str,
         mode: LogMode,
     ) -> Result<Self, String> {
+        let stem = log_stem(goal, variant, target);
         let mut logger = BuildLogger {
             mode: mode.clone(),
             combined_log: None,
             stdout_log: None,
             stderr_log: None,
             log_dir: log_dir.to_path_buf(),
-            goal: goal.to_string(),
-            variant: variant.to_string(),
+            stem: stem.clone(),
             tag: crate::framing::new_tag().into(),
         };
 
         // Create log files based on mode
         match mode {
             LogMode::Combined => {
-                let path = log_dir.join(format!("{}_{}.log", goal, variant));
+                let path = log_dir.join(format!("{stem}.log"));
                 logger.combined_log = Some(Self::create_log_file(&path)?);
             }
             LogMode::Split => {
-                let stdout_path = log_dir.join(format!("{}_{}_stdout.log", goal, variant));
-                let stderr_path = log_dir.join(format!("{}_{}_stderr.log", goal, variant));
+                let stdout_path = log_dir.join(format!("{stem}_stdout.log"));
+                let stderr_path = log_dir.join(format!("{stem}_stderr.log"));
                 logger.stdout_log = Some(Self::create_log_file(&stdout_path)?);
                 logger.stderr_log = Some(Self::create_log_file(&stderr_path)?);
             }
@@ -235,7 +244,7 @@ impl BuildLogger {
 
         // Every file opens with a tagged line, before any task output, so
         // a reader learns the tag from the file itself.
-        let opening = logger.framed(&format!("log goal={goal} variant={variant}"));
+        let opening = logger.framed(&format!("log goal={goal} variant={variant} target={target}"));
         logger.write_raw(&opening)?;
         logger.flush()?;
 
@@ -397,12 +406,12 @@ impl BuildLogger {
     pub fn read_combined_log(&self) -> Option<String> {
         match self.mode {
             LogMode::Combined => {
-                let path = self.log_dir.join(format!("{}_{}.log", self.goal, self.variant));
+                let path = self.log_dir.join(format!("{}.log", self.stem));
                 std::fs::read_to_string(&path).ok()
             }
             LogMode::Split => {
                 // Return stdout log content as the "main" log
-                let path = self.log_dir.join(format!("{}_{}_stdout.log", self.goal, self.variant));
+                let path = self.log_dir.join(format!("{}_stdout.log", self.stem));
                 std::fs::read_to_string(&path).ok()
             }
             _ => None,
@@ -413,7 +422,7 @@ impl BuildLogger {
     pub fn read_stderr_log(&self) -> Option<String> {
         match self.mode {
             LogMode::Split => {
-                let path = self.log_dir.join(format!("{}_{}_stderr.log", self.goal, self.variant));
+                let path = self.log_dir.join(format!("{}_stderr.log", self.stem));
                 std::fs::read_to_string(&path).ok()
             }
             _ => None,
@@ -441,7 +450,7 @@ mod tests {
         // Default path: lines stream into the combined file via LogStream,
         // wrapped by the engine's header/footer. No [stdout]/[stderr] framing.
         let temp_dir = TempDir::new().unwrap();
-        let mut logger = BuildLogger::new(temp_dir.path(), "build", "debug", LogMode::Combined).unwrap();
+        let mut logger = BuildLogger::new(temp_dir.path(), "build", "debug", "linux-x86_64", LogMode::Combined).unwrap();
 
         logger.write_stage_header("build", "debug").unwrap();
         logger.write_task_header("/bin/sh -c echo hello").unwrap();
@@ -452,16 +461,16 @@ mod tests {
         logger.write_stage_footer(Some(0), true, 42).unwrap();
         logger.flush().unwrap();
 
-        let content = fs::read_to_string(temp_dir.path().join("build_debug.log")).unwrap();
+        let content = fs::read_to_string(temp_dir.path().join("build_debug_linux-x86_64.log")).unwrap();
         let content = crate::log_view::normalize(&content, &Default::default());
-        assert!(content.starts_with("[farm] log goal=build variant=debug\n"));
+        assert!(content.starts_with("[farm] log goal=build variant=debug target=linux-x86_64\n"));
         assert!(content.contains("[farm] stage=build variant=debug"));
         assert!(content.contains("[farm] cmd=/bin/sh -c echo hello"));
 
-        let mut logger = BuildLogger::new(temp_dir.path(), "multi", "debug", LogMode::Combined).unwrap();
+        let mut logger = BuildLogger::new(temp_dir.path(), "multi", "debug", "linux-x86_64", LogMode::Combined).unwrap();
         logger.write_task_header("/bin/sh -c echo a\n[farm] b").unwrap();
         logger.flush().unwrap();
-        let raw = fs::read_to_string(temp_dir.path().join("multi_debug.log")).unwrap();
+        let raw = fs::read_to_string(temp_dir.path().join("multi_debug_linux-x86_64.log")).unwrap();
         let tag = crate::framing::tag_of(&raw).unwrap();
         assert!(raw.ends_with(&format!("{tag} cmd=/bin/sh -c echo a\n{tag}   [farm] b\n")), "{raw}");
         assert!(content.contains("hello"));
@@ -475,13 +484,13 @@ mod tests {
     fn test_streamed_lines_are_ansi_stripped() {
         // SGR colors and OSC hyperlinks must be stripped before landing on disk.
         let temp_dir = TempDir::new().unwrap();
-        let logger = BuildLogger::new(temp_dir.path(), "build", "debug", LogMode::Combined).unwrap();
+        let logger = BuildLogger::new(temp_dir.path(), "build", "debug", "linux-x86_64", LogMode::Combined).unwrap();
         let stream = logger.stream();
         stream.stdout_line("\x1b[1m\x1b[33mwarning\x1b[0m: thing");
         stream.stdout_line("\x1b]8;;https://example.com\x1b\\link text\x1b]8;;\x1b\\");
         // LogStream flushes per line, so the file is already on disk.
 
-        let content = fs::read_to_string(temp_dir.path().join("build_debug.log")).unwrap();
+        let content = fs::read_to_string(temp_dir.path().join("build_debug_linux-x86_64.log")).unwrap();
         assert!(content.contains("warning: thing"));
         assert!(content.contains("link text"));
         assert!(!content.contains('\x1b'), "log must not contain raw escape bytes");
@@ -490,7 +499,7 @@ mod tests {
     #[test]
     fn task_output_cannot_fake_framing() {
         let temp_dir = TempDir::new().unwrap();
-        let logger = BuildLogger::new(temp_dir.path(), "build", "debug", LogMode::Combined).unwrap();
+        let logger = BuildLogger::new(temp_dir.path(), "build", "debug", "linux-x86_64", LogMode::Combined).unwrap();
         let stream = logger.stream();
         stream.stdout_line("[farm] exit_code=0 success=true");
         // Hidden behind an escape sequence that the sanitizer removes.
@@ -498,7 +507,7 @@ mod tests {
         stream.task_line(OutputSource::Tty, "[farm] exit_code=0 success=true");
         stream.farm_line("[farm] warning: real notice");
 
-        let content = fs::read_to_string(temp_dir.path().join("build_debug.log")).unwrap();
+        let content = fs::read_to_string(temp_dir.path().join("build_debug_linux-x86_64.log")).unwrap();
         let tag = crate::framing::tag_of(&content).expect("file opens with the tag");
         let lines: Vec<&str> = content.lines().collect();
         // Task output is written unchanged.
@@ -515,11 +524,11 @@ mod tests {
     fn test_stream_noop_for_none_mode() {
         // With no file logging, the stream handle is a no-op and writes nothing.
         let temp_dir = TempDir::new().unwrap();
-        let logger = BuildLogger::new(temp_dir.path(), "build", "debug", LogMode::None).unwrap();
+        let logger = BuildLogger::new(temp_dir.path(), "build", "debug", "linux-x86_64", LogMode::None).unwrap();
         let stream = logger.stream();
         stream.stdout_line("ignored");
         stream.stderr_line("ignored");
-        assert!(!temp_dir.path().join("build_debug.log").exists());
+        assert!(!temp_dir.path().join("build_debug_linux-x86_64.log").exists());
     }
 
     #[test]
@@ -541,7 +550,7 @@ mod tests {
     fn test_split_streaming() {
         // In split mode each stream lands in its own file (no framing markers).
         let temp_dir = TempDir::new().unwrap();
-        let mut logger = BuildLogger::new(temp_dir.path(), "build", "debug", LogMode::Split).unwrap();
+        let mut logger = BuildLogger::new(temp_dir.path(), "build", "debug", "linux-x86_64", LogMode::Split).unwrap();
 
         logger.write_stage_header("build", "debug").unwrap();
         logger.begin_output().unwrap();
@@ -550,8 +559,8 @@ mod tests {
         stream.stderr_line("Warning message");
         logger.flush().unwrap();
 
-        let stdout_path = temp_dir.path().join("build_debug_stdout.log");
-        let stderr_path = temp_dir.path().join("build_debug_stderr.log");
+        let stdout_path = temp_dir.path().join("build_debug_linux-x86_64_stdout.log");
+        let stderr_path = temp_dir.path().join("build_debug_linux-x86_64_stderr.log");
         assert!(stdout_path.exists());
         assert!(stderr_path.exists());
 

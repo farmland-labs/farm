@@ -45,6 +45,29 @@ impl RunEntry {
         self.manifest.as_ref().map(|m| m.variant.as_str())
     }
 
+    /// Target platform this run built, when known.
+    pub fn target(&self) -> Option<&str> {
+        self.manifest.as_ref().map(|m| m.target.as_str())
+    }
+
+    /// Host platform this run ran on, when known.
+    pub fn host(&self) -> Option<&str> {
+        self.manifest.as_ref().map(|m| m.host.as_str())
+    }
+
+    /// File name stem of this run's logs (see [`crate::build_logger::log_stem`]),
+    /// or `None` without a manifest. `manifest.json` is a file in the
+    /// workspace: its goal, variant and target must be plain names before
+    /// they become part of a path.
+    pub fn log_stem(&self) -> Option<String> {
+        let manifest = self.manifest.as_ref()?;
+        use crate::vendor::protocol::ident::validate_name;
+        validate_name("goal", &manifest.goal).ok()?;
+        validate_name("variant", &manifest.variant).ok()?;
+        crate::vendor::protocol::platform::Platform::parse(&manifest.target).ok()?;
+        Some(crate::build_logger::log_stem(&manifest.goal, &manifest.variant, &manifest.target))
+    }
+
     /// Lifecycle state. A run with no manifest at all crashed before it could
     /// record anything, which is reported as [`RunStatus::Running`] — the state
     /// it was in when it died. Callers that must not disturb a live run treat
@@ -90,15 +113,7 @@ impl RunEntry {
     /// Split-stream runs have no combined log; those callers want
     /// [`RunEntry::log_dir`] and the `_stdout` / `_stderr` pair instead.
     pub fn combined_log(&self) -> Option<PathBuf> {
-        let manifest = self.manifest.as_ref()?;
-        // `manifest.json` is a file in the workspace: its goal and variant
-        // must be plain names before they become part of a path.
-        use crate::vendor::protocol::ident::validate_name;
-        validate_name("goal", &manifest.goal).ok()?;
-        validate_name("variant", &manifest.variant).ok()?;
-        let path = self
-            .log_dir()
-            .join(format!("{}_{}.log", manifest.goal, manifest.variant));
+        let path = self.log_dir().join(format!("{}.log", self.log_stem()?));
         path.exists().then_some(path)
     }
 
@@ -338,13 +353,15 @@ mod tests {
         let dir = farm_dir.join("run").join(build_id);
         std::fs::create_dir_all(dir.join("log")).unwrap();
 
+        let host = crate::vendor::protocol::platform::Platform::parse("linux-x86_64").unwrap();
+        let platform = crate::target::BuildPlatform::native(host);
         let mut manifest =
-            ReplayManifest::running(build_id, goal, variant, false, SystemTime::UNIX_EPOCH);
+            ReplayManifest::running(build_id, goal, variant, &platform, false, SystemTime::UNIX_EPOCH);
         manifest.created_at = created_at.to_string();
         manifest.write_to(&dir).unwrap();
 
         std::fs::write(
-            dir.join("log").join(format!("{}_{}.log", goal, variant)),
+            dir.join("log").join(format!("{}_{}_linux-x86_64.log", goal, variant)),
             "output\n",
         )
         .unwrap();

@@ -35,6 +35,18 @@ pub struct CacheConfig {
     pub env_command: HashMap<String, String>,
 }
 
+/// One line of the `[target]` section: a platform this project can build
+/// and the extra hosts that can cross-build it. Names and patterns are
+/// canonical (see `crate::vendor::protocol::platform`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TargetDecl {
+    /// Target platform, e.g. `linux-x86_64-musl`
+    pub name: String,
+    /// Host patterns besides the native host, e.g. `["linux-*"]`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+}
+
 /// Operation represents a single build operation with its configuration
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Operation {
@@ -66,6 +78,12 @@ pub struct Operation {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub declared_env: HashMap<String, EnvValue>,
     
+    /// Host pattern from `requires_host:` (canonical, e.g. `macos-*`). A
+    /// check, not a filter: a run that includes this operation fails before
+    /// anything runs when the host does not match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_host: Option<String>,
+
     /// Plugin metadata from //! plugin: key=value comments
     pub plugin_metadata: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
 }
@@ -81,6 +99,7 @@ impl Operation {
             inputs: Vec::new(),
             outputs: Vec::new(),
             declared_env: HashMap::new(),
+            requires_host: None,
             plugin_metadata: std::collections::HashMap::new(),
         }
     }
@@ -147,6 +166,11 @@ pub struct Plan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheConfig>,
 
+    /// Targets from the `[target]` section, in declaration order. `None`
+    /// without the section: the only target is then the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targets: Option<Vec<TargetDecl>>,
+
     /// Content the parser did not understand and skipped (unknown sections,
     /// unknown fields, unrecognised lines). Empty for a clean Farmfile.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -170,6 +194,7 @@ impl Plan {
             operations: Vec::new(),
             goals: HashMap::new(),
             cache: None,
+            targets: None,
             warnings: Vec::new(),
             graph: DiGraph::new(),
             node_map: HashMap::new(),

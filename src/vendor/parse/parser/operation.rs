@@ -7,14 +7,14 @@ use nom::character::complete::{char, line_ending};
 use nom::sequence::{delimited, preceded, terminated};
 use nom::combinator::opt;
 
-use super::general::{work_line, after_line, help_line, plugin_comment_line, comment_line, input_line, output_line, env_line};
+use super::general::{work_line, after_line, help_line, plugin_comment_line, comment_line, input_line, output_line, env_line, requires_host_line};
 use super::lenient::{self, Skipped};
 use crate::vendor::parse::task::Task;
 use crate::vendor::parse::plan::Operation;
 
 /// Fields an operation understands. An unknown field is skipped with a
 /// warning; one of these with an invalid value is a hard error.
-const KNOWN_FIELDS: &[&str] = &["work", "after", "help", "input", "output", "env", "variant"];
+const KNOWN_FIELDS: &[&str] = &["work", "after", "help", "input", "output", "env", "variant", "requires_host"];
 
 /// Parse and skip a variant line (variant are ignored at operation level)
 fn parse_and_skip_variant_line(input: &str) -> IResult<&str, ()> {
@@ -160,6 +160,13 @@ pub(crate) fn operation_section(input: &str) -> IResult<&str, (Operation, Vec<Sk
             continue;
         }
         
+        // Parse the host pattern this operation needs
+        if let Ok((new_input, pattern)) = requires_host_line(remaining) {
+            operation.requires_host = Some(pattern);
+            remaining = new_input;
+            continue;
+        }
+
         // Parse env line (for cache key computation)
         if let Ok((new_input, env)) = env_line(remaining) {
             operation.declared_env = env;

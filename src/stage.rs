@@ -19,6 +19,9 @@ pub struct Stage {
     pub depends: Vec<String>,        // Dependencies
     /// Short description from the Farmfile `help:` line (display only, not part of the work hash)
     pub help: Option<String>,
+    /// Host pattern from `requires_host:`, checked before the run starts
+    /// (see [`crate::target::check_requires_host`]). Not part of the work hash.
+    pub requires_host: Option<String>,
     pub tasks: Vec<Arc<Box<dyn Task>>>,
 }
 
@@ -51,6 +54,7 @@ impl Stage {
             declared_env: HashMap::new(),
             depends: Vec::new(),
             help: None,
+            requires_host: None,
             tasks: Vec::new(),
         }
     }

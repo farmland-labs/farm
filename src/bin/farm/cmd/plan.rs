@@ -46,6 +46,12 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
         .map(|(goal, op)| (op.as_str(), goal.as_str()))
         .collect();
     
+    // `[target]` names, or the host when there is no section
+    let targets_str = match &plan.targets {
+        Some(targets) => targets.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", "),
+        None => "host only (no [target] section)".to_string(),
+    };
+
     // Check if we should use colors (TTY check)
     let use_colors = std::io::IsTerminal::is_terminal(&std::io::stdout());
     
@@ -61,6 +67,7 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
             // Format values with bold if terminal supports it
             let farmfile_val = if use_colors { farmfile.display().to_string().bold().to_string() } else { farmfile.display().to_string() };
             let variants_val = if use_colors { variants_str.bold().to_string() } else { variants_str };
+            let targets_val = if use_colors { targets_str.bold().to_string() } else { targets_str.clone() };
             let ops_val = if use_colors { plan.operations.len().to_string().bold().to_string() } else { plan.operations.len().to_string() };
             let goals_val = if use_colors { plan.goals.len().to_string().bold().to_string() } else { plan.goals.len().to_string() };
             
@@ -68,6 +75,7 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
             println!();
             println!("   Farmfile:   {}", farmfile_val);
             println!("   Variants:   {}", variants_val);
+            println!("   Targets:    {}", targets_val);
             println!("   Operations: {}", ops_val);
             println!("   Goals:      {}", goals_val);
             println!();
@@ -88,6 +96,7 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
             // Format values with bold if terminal supports it
             let farmfile_val = if use_colors { farmfile.display().to_string().bold().to_string() } else { farmfile.display().to_string() };
             let variants_val = if use_colors { variants_str.bold().to_string() } else { variants_str };
+            let targets_val = if use_colors { targets_str.bold().to_string() } else { targets_str.clone() };
             let ops_val = if use_colors { plan.operations.len().to_string().bold().to_string() } else { plan.operations.len().to_string() };
             let goals_val = if use_colors { plan.goals.len().to_string().bold().to_string() } else { plan.goals.len().to_string() };
             
@@ -95,6 +104,7 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
             println!();
             println!("   Farmfile:   {}", farmfile_val);
             println!("   Variants:   {}", variants_val);
+            println!("   Targets:    {}", targets_val);
             println!("   Operations: {}", ops_val);
             println!("   Goals:      {}", goals_val);
             println!();
@@ -122,6 +132,9 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
                 }
                 if !stage.tasks.is_empty() {
                     println!("     work: {} task(s)", stage.tasks.len());
+                }
+                if let Some(pattern) = &stage.requires_host {
+                    println!("     requires host: {}", pattern);
                 }
                 println!();
             }

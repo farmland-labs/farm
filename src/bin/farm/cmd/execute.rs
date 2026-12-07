@@ -77,6 +77,24 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
         info!("Resolved goal '{}' to operation '{}'", goal, resolved_goal);
     }
     let goal = resolved_goal;
+
+    // Target platform: checked against the grammar, the `[target]` section
+    // and this host before anything runs.
+    let platform = farm::vendor::protocol::platform::detect_host()
+        .map_err(|e| e.to_string())
+        .and_then(|host| farm::target::select(plan.targets.as_deref(), args.target.as_deref(), &host));
+    let platform = match platform {
+        Ok(platform) => platform,
+        Err(e) => {
+            farm::errln!("❌ {}", e);
+            std::process::exit(1);
+        }
+    };
+    let target_info = if platform.is_cross() {
+        format!("{} (cross, on {})", platform.target, platform.host)
+    } else {
+        platform.target.to_string()
+    };
     
     // Create executor with current directory as workspace
     let workspace = std::env::current_dir()?;
@@ -109,7 +127,7 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
     }
 
     // Execute the plan (skip_deps=true when --only/-1 is specified)
-    match executor.execute_plan(&plan, &goal, &variant, args.silent, &args.log_output, args.only, args.split_streams, args.no_cache, interactive, args.build_id.as_deref()) {
+    match executor.execute_plan(&plan, &goal, &variant, &platform, args.silent, &args.log_output, args.only, args.split_streams, args.no_cache, interactive, args.build_id.as_deref()) {
         Ok(result) => {
             if let Some(sig) = result.cancelled {
                 farm::errln!("⊘ Farm operation cancelled ({})", farm::lifecycle::signal_name(sig));
@@ -118,7 +136,7 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
             }
             if result.success {
                 farm::outln!("✅ Farm operation completed successfully!");
-                farm::outln!("   Farmfile: {}  Goal: {}  Variant: {}", args.farmfile.display(), goal, variant);
+                farm::outln!("   Farmfile: {}  Goal: {}  Variant: {}  Target: {}", args.farmfile.display(), goal, variant, target_info);
                 farm::outln!("   Executed operations in {}ms", result.total_duration_ms);
                 for stage_result in &result.executed_stages {
                     let key_info = stage_result.cache_key.as_ref()

@@ -30,11 +30,14 @@ pub(crate) fn parse_farmfile(path: &Path, content: &str) -> Result<ParsedPlan, S
     let plan = farm::vendor::parse::parse_plan(content)
         .map_err(|e| format!("❌ Failed to parse config file {}:\n{}", path.display(), e))?;
 
-    if mentions_farm_target(content) && !GOAL_RENAME_REPORTED.swap(true, Ordering::Relaxed) {
-        // TODO: once `[target]` exists, warn only when the Farmfile has no
-        //       `[target]` section (then `FARM_TARGET` names the platform).
+    // With a `[target]` section, FARM_TARGET is clearly meant as the
+    // platform. Without one, it may be an old Farmfile reading the goal.
+    if plan.targets.is_none()
+        && mentions_farm_target(content)
+        && !GOAL_RENAME_REPORTED.swap(true, Ordering::Relaxed)
+    {
         eprintln!(
-            "{}: {} uses FARM_TARGET, which farm no longer sets; the goal is now FARM_GOAL",
+            "{}: {} uses FARM_TARGET, which is the target platform (here the host, as there is no [target] section); the goal is FARM_GOAL",
             warning_prefix(),
             path.display()
         );

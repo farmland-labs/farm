@@ -26,9 +26,10 @@ fn latest_split_logs(workspace: &std::path::Path, goal: &str, variant: &str) -> 
         .next()
         .expect("run should be recorded");
     let read = |suffix: &str| {
-        let path = run
-            .log_dir()
-            .join(format!("{}_{}_{}.log", goal, variant, suffix));
+        // `<goal>_<variant>_<target>`, from the run's manifest
+        let stem = run.log_stem().expect("manifest names the log");
+        assert!(stem.starts_with(&format!("{goal}_{variant}_")), "{stem}");
+        let path = run.log_dir().join(format!("{stem}_{suffix}.log"));
         std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("{} log should exist at {}: {}", suffix, path.display(), e))
     };

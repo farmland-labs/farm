@@ -10,7 +10,7 @@ mod tree;
 
 use std::collections::HashMap;
 use petgraph::graph::DiGraph;
-use crate::vendor::parse::CacheConfig;
+use crate::vendor::parse::{CacheConfig, TargetDecl};
 pub use crate::{env::CapturedEnv, stage::Stage, task::{Task as RuntimeTask, Exec}};
 
 pub type Variant = String;
@@ -31,6 +31,9 @@ pub struct Plan {
     goals_by_operation: HashMap<String, String>,
     /// Global cache configuration from `[cache]` section
     pub cache: Option<CacheConfig>,
+    /// Targets from the `[target]` section; `None` without one (the only
+    /// target is then the host). See [`crate::target`].
+    pub targets: Option<Vec<TargetDecl>>,
     graph: DiGraph<String, ()>,
 }
 
@@ -51,6 +54,7 @@ impl Plan {
             goals: HashMap::new(),
             goals_by_operation: HashMap::new(),
             cache: None,
+            targets: None,
             graph: DiGraph::new(),
         }
     }
@@ -62,6 +66,7 @@ impl Plan {
         plan.globals = parsed.globals;
         plan.variants = parsed.variants;
         plan.cache = parsed.cache;
+        plan.targets = parsed.targets;
         
         // Store both mappings for goal resolution and display
         plan.goals = parsed.goals.clone();
@@ -77,6 +82,7 @@ impl Plan {
             stage.inputs = parsed_operation.inputs;
             stage.outputs = parsed_operation.outputs;
             stage.declared_env = parsed_operation.declared_env;
+            stage.requires_host = parsed_operation.requires_host;
             
             // Convert tasks
             for parsed_task in parsed_operation.tasks {

@@ -18,6 +18,7 @@ mod variant;
 mod goal;
 mod cache;
 mod env;
+mod target;
 mod error;
 mod lenient;
 
@@ -26,6 +27,7 @@ use variant::variant_section;
 use goal::goal_section;
 use cache::cache_section;
 use env::env_section;
+use target::target_section;
 use general::{comment_line, plugin_comment_line};
 use crate::vendor::parse::Plan;
 
@@ -117,8 +119,27 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
             break;
         }
         
-        // Try to parse different section types
-        if let Ok((new_input, (variant, variant_skipped))) = variant_section(remaining) {
+        // Try to parse different section types. `[target]` comes first: its
+        // lines are all significant, so an invalid one is an error.
+        if let Some(section) = target_section(remaining) {
+            let (new_input, targets) = section
+                .map_err(|e| ParseError::generic(input, e.at, e.message))?;
+            debug!("Parsed target section: {:?}", targets);
+            let declared = plan.targets.get_or_insert_with(Vec::new);
+            for target in targets {
+                if declared.iter().any(|t| t.name == target.name) {
+                    return Err(ParseError::generic(
+                        input,
+                        remaining,
+                        format!("Duplicate target '{}' in [target] section", target.name),
+                    ));
+                }
+                declared.push(target);
+            }
+            remaining = new_input;
+            made_progress = true;
+            // The [target] section doesn't consume plugin metadata
+        } else if let Ok((new_input, (variant, variant_skipped))) = variant_section(remaining) {
             debug!("Parsed variant section: {:?}", variant);
             plan.add_variants(variant)
                 .map_err(|e| ParseError::generic(input, remaining, e))?;
@@ -198,6 +219,16 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
                 remaining = lenient::skip_unrecognised(remaining, "outside any section", &mut skipped);
             }
         }
+    }
+
+    // An empty `[target]` section would make every run fail ("no target");
+    // leaving the section out means "the host only".
+    if plan.targets.as_ref().is_some_and(Vec::is_empty) {
+        return Err(ParseError::generic(
+            input,
+            input,
+            "the [target] section lists no targets; list at least one, or remove it to build for the host only".to_string(),
+        ));
     }
 
     // One pass for all line numbers: a Farmfile can skip many parts.
@@ -875,6 +906,60 @@ work: cargo build
         assert_eq!(cache.ttl, Some("30d".to_string()));
         assert_eq!(cache.env_key, vec!["FARM_PLATFORM", "RUST_TARGET"]);
         assert_eq!(cache.env_command.get("RUSTC_VERSION"), Some(&"rustc --version".to_string()));
+    }
+
+    #[test]
+    fn test_parse_plan_with_targets_and_requires_host() {
+        let input = r#"version: 1
+
+[target]
+linux-x86_64
+macos-aarch64
+macos-x86_64:   macos-aarch64
+wasi-wasm32:    linux-*, macos-*
+
+[.build]
+output: dist/${FARM_TARGET}/app
+work: make
+
+[.sign]
+requires_host: darwin-*
+after: build
+work: codesign dist/app
+"#;
+        let plan = parse_plan(input).unwrap();
+        let targets = plan.targets.as_ref().unwrap();
+        let names: Vec<_> = targets.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["linux-x86_64", "macos-aarch64", "macos-x86_64", "wasi-wasm32"]);
+        assert_eq!(targets[3].hosts, vec!["linux-*", "macos-*"]);
+        assert_eq!(plan.find_operation("sign").unwrap().requires_host.as_deref(), Some("macos-*"));
+        assert_eq!(plan.find_operation("build").unwrap().requires_host, None);
+        assert_eq!(plan.find_operation("build").unwrap().outputs, vec!["dist/${FARM_TARGET}/app"]);
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    }
+
+    #[test]
+    fn test_parse_plan_without_target_section() {
+        let plan = parse_plan("version: 1\n[.build]\nwork: make\n").unwrap();
+        assert!(plan.targets.is_none());
+    }
+
+    #[test]
+    fn test_parse_plan_target_errors() {
+        let err = parse_plan("version: 1\n\n[target]\nlinux-x86_64\nwasi-wasm32\n").unwrap_err().to_string();
+        assert!(err.contains("line 5") && err.contains("'wasi-wasm32' has no native host"), "{err}");
+
+        let err = parse_plan("version: 1\n[target]\n# none yet\n").unwrap_err().to_string();
+        assert!(err.contains("lists no targets"), "{err}");
+
+        let err = parse_plan("version: 1\n[target]\nlinux-amd64\n[target]\nlinux-x86_64\n").unwrap_err().to_string();
+        assert!(err.contains("Duplicate target 'linux-x86_64'"), "{err}");
+
+        let err = parse_plan("version: 1\n[.build]\nrequires_host: linux-x86_64-musl\nwork: make\n").unwrap_err().to_string();
+        assert!(err.contains("a valid 'requires_host:' value"), "{err}");
+
+        let err = parse_plan("version: 1\n[.build]\noutput: $HOME/x\nwork: make\n").unwrap_err().to_string();
+        assert!(err.contains("only ${FARM_TARGET}"), "{err}");
     }
 
     #[test]

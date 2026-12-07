@@ -17,7 +17,7 @@ pub mod analyze;
 
 pub use fingerprint::operation_fingerprint;
 pub use location::cache_dir;
-pub use target_key::{TargetKey, compute_target_key, hash_file_patterns};
+pub use target_key::{KeyScope, TargetKey, compute_target_key, hash_file_patterns};
 pub use lookup::{CacheLookup, CacheResult};
 pub use patterns::PatternSet;
 pub use store::{CacheStore, CacheEntry, VcsMetadata};

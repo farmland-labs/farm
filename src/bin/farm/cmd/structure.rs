@@ -3,33 +3,40 @@
 //! `farm plan --format structure`: the names a Farmfile declares, for
 //! machine consumption by tools that schedule goals.
 //!
-//! The output carries names only (goals and variants) plus a hash of the
+//! The output carries names only (goals, variants, targets with their host
+//! patterns, and each goal's `requires_host:` patterns) plus a hash of the
 //! Farmfile. Everything else stays out: operations, dependencies, task
 //! counts, `help:` texts, commands, environment and the text of skipped
 //! content. Free text from the Farmfile could otherwise leave the machine
 //! that parsed it.
 //!
+//! The structure does not depend on the machine that produces it: host
+//! lists and `requires_host:` are reported, never evaluated here.
+//!
 //! The input is untrusted: its size is checked before it is read, and the
 //! output is bounded (name grammar, name length, number of names). `plan`
 //! only parses; it never runs `work:` or anything else from the Farmfile.
 
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::io::Read;
 use std::path::Path;
 
 use farm::parser::ParsedPlan;
+use farm::vendor::protocol::platform::{HostPattern, Platform};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 /// Version of the output format. Bump it whenever the output for the same
 /// Farmfile can change (new fields, different parsing), so consumers that
 /// cache structures by Farmfile hash know to parse again.
-pub(crate) const SCHEMA: u32 = 1;
+pub(crate) const SCHEMA: u32 = 2;
 
 /// Largest Farmfile accepted for structure output.
 pub(crate) const MAX_FARMFILE_BYTES: u64 = 256 * 1024;
 
-/// Most goals or variants in one structure.
+/// Most goals, variants or targets in one structure (and host patterns per
+/// target or goal).
 pub(crate) const MAX_NAMES: usize = 1024;
 
 /// Longest goal or variant name.
@@ -43,6 +50,9 @@ pub(crate) struct Structure {
     pub farmfile_hash: String,
     /// Sorted, without duplicates.
     pub variants: Vec<String>,
+    /// Sorted by name. Empty without a `[target]` section: the project then
+    /// builds natively on any host.
+    pub targets: Vec<Target>,
     /// Sorted by name.
     pub goals: Vec<Goal>,
     /// Number of parts this farm did not recognise and skipped (their
@@ -52,8 +62,19 @@ pub(crate) struct Structure {
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
+pub(crate) struct Target {
+    /// Canonical platform name
+    pub name: String,
+    /// Host patterns besides the native host, sorted
+    pub hosts: Vec<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
 pub(crate) struct Goal {
     pub name: String,
+    /// `requires_host:` patterns of every operation the goal runs (with its
+    /// dependencies), sorted. A host must match all of them.
+    pub requires_host: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -61,7 +82,8 @@ pub(crate) enum StructureError {
     TooLarge { limit: u64 },
     NotUtf8,
     Io(String),
-    /// A name outside the grammar `[A-Za-z0-9_-]{1,MAX_NAME_LEN}`.
+    /// A name outside the grammar `[A-Za-z0-9_-]{1,MAX_NAME_LEN}` (or, for
+    /// platforms and host patterns, outside the platform grammar).
     BadName { kind: &'static str },
     TooMany { kind: &'static str },
 }
@@ -109,15 +131,61 @@ pub(crate) fn structure(bytes: &[u8], plan: &ParsedPlan) -> Result<Structure, St
     variants.dedup();
     let goals = checked_names("goal", plan.goals.keys())?
         .into_iter()
-        .map(|name| Goal { name })
-        .collect();
+        .map(|name| {
+            let requires_host = checked_patterns(required_hosts(plan, &plan.goals[&name]).into_iter())?;
+            Ok(Goal { name, requires_host })
+        })
+        .collect::<Result<_, StructureError>>()?;
+    let mut targets = Vec::new();
+    for decl in plan.targets.iter().flatten() {
+        if targets.len() == MAX_NAMES {
+            return Err(StructureError::TooMany { kind: "target" });
+        }
+        let name = Platform::parse(&decl.name).map_err(|_| StructureError::BadName { kind: "target" })?.to_string();
+        targets.push(Target { name, hosts: checked_patterns(decl.hosts.iter())? });
+    }
+    targets.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Structure {
         schema: SCHEMA,
         farmfile_hash: format!("sha256:{}", hex::encode(Sha256::digest(bytes))),
         variants,
+        targets,
         goals,
         unrecognised: plan.warnings.len(),
     })
+}
+
+/// `requires_host:` patterns of `operation` and everything it depends on.
+fn required_hosts<'a>(plan: &'a ParsedPlan, operation: &str) -> BTreeSet<&'a String> {
+    let mut patterns = BTreeSet::new();
+    let mut seen = HashSet::new();
+    let mut todo = vec![operation];
+    while let Some(label) = todo.pop() {
+        if !seen.insert(label) {
+            continue;
+        }
+        if let Some(op) = plan.operations.iter().find(|op| op.label == label) {
+            patterns.extend(op.requires_host.iter());
+            todo.extend(op.depends.iter().map(String::as_str));
+        }
+    }
+    patterns
+}
+
+/// Host patterns, checked against the platform grammar and the limits,
+/// sorted and without duplicates.
+fn checked_patterns<'a>(patterns: impl Iterator<Item = &'a String>) -> Result<Vec<String>, StructureError> {
+    let mut out = Vec::new();
+    for pattern in patterns {
+        if out.len() == MAX_NAMES {
+            return Err(StructureError::TooMany { kind: "host pattern" });
+        }
+        let canonical = HostPattern::parse(pattern).map_err(|_| StructureError::BadName { kind: "host pattern" })?;
+        out.push(canonical.to_string());
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
 
 /// `names`, checked against the grammar and the limits, sorted.
@@ -157,7 +225,11 @@ mod tests {
         let s = structure(FARMFILE.as_bytes(), &parse(FARMFILE)).unwrap();
         assert_eq!(s.schema, SCHEMA);
         assert_eq!(s.variants, vec!["debug", "release"]);
-        assert_eq!(s.goals, vec![Goal { name: "build".into() }, Goal { name: "test".into() }]);
+        assert_eq!(s.goals, vec![
+            Goal { name: "build".into(), requires_host: vec![] },
+            Goal { name: "test".into(), requires_host: vec![] },
+        ]);
+        assert!(s.targets.is_empty());
         assert_eq!(s.unrecognised, 0);
         assert!(s.farmfile_hash.starts_with("sha256:") && s.farmfile_hash.len() == 7 + 64);
 
@@ -165,6 +237,29 @@ mod tests {
         for leaked in ["Compile with", "TOKEN", "compile", "check", "echo"] {
             assert!(!json.contains(leaked), "{leaked} in {json}");
         }
+    }
+
+    /// Schema 2: targets with their host lists, and per goal the
+    /// `requires_host:` patterns of every operation it runs.
+    #[test]
+    fn targets_and_required_hosts() {
+        let content = "version: 1\n\n[target]\nmacos-x86_64: macos-aarch64\nwasi-wasm32: macos-*, linux-*\nmacos-aarch64\n\n\
+            [goal]\nbuild: build_app\nuniversal: lipo\n\n\
+            [.build_app]\nwork: make\n\n\
+            [.sign]\nrequires_host: darwin-*\nafter: build_app\nwork: codesign\n\n\
+            [.lipo]\nrequires_host: *-aarch64\nafter: sign\nwork: lipo\n";
+        let s = structure(content.as_bytes(), &parse(content)).unwrap();
+        assert_eq!(s.targets, vec![
+            Target { name: "macos-aarch64".into(), hosts: vec![] },
+            Target { name: "macos-x86_64".into(), hosts: vec!["macos-aarch64".into()] },
+            Target { name: "wasi-wasm32".into(), hosts: vec!["linux-*".into(), "macos-*".into()] },
+        ]);
+        assert_eq!(s.goals, vec![
+            Goal { name: "build".into(), requires_host: vec![] },
+            Goal { name: "universal".into(), requires_host: vec!["*-aarch64".into(), "macos-*".into()] },
+        ]);
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""schema":2"#) && !json.contains("sign") && !json.contains("lipo\""), "{json}");
     }
 
     #[test]

@@ -95,6 +95,28 @@ pub(crate) fn goal_candidates() -> Vec<CompletionCandidate> {
     goal_candidates.chain(operation_candidates).collect()
 }
 
+/// Target platforms of the Farmfile's `[target]` section, described by how
+/// this host relates to them (native / cross / not on this host). Empty
+/// without a section or a Farmfile.
+pub(crate) fn target_candidates() -> Vec<CompletionCandidate> {
+    let farmfile = resolve_farmfile(PathBuf::from("Farmfile"), false);
+    let Ok(content) = std::fs::read_to_string(&farmfile) else {
+        return Vec::new();
+    };
+    let Ok(plan) = farm::vendor::parse::parse_plan(&content) else {
+        return Vec::new();
+    };
+    let host = farm::vendor::protocol::platform::detect_host().ok();
+    plan.targets
+        .unwrap_or_default()
+        .iter()
+        .map(|decl| {
+            let help = host.as_ref().map(|h| crate::cmd::targets::describe(decl, h));
+            CompletionCandidate::new(&decl.name).help(help.map(Into::into))
+        })
+        .collect()
+}
+
 /// How many recent runs completion offers.
 const RUN_CANDIDATES: usize = 20;
 

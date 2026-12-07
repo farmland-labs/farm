@@ -98,6 +98,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod fs_guard;
 pub mod ident;
+pub mod platform;
 
 /// Monotonic schema version of [`ContextManifest`].
 ///

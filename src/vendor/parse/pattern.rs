@@ -15,9 +15,22 @@
 //!
 //! The parser keeps patterns as written (with the `!`), so declaration order and
 //! the work hash stay stable; consumers split them with [`split_patterns`].
+//!
+//! `${FARM_TARGET}` is the only expansion: it is replaced by the target
+//! platform of the run ([`expand_target`]), so each target's outputs get
+//! their own path. Any other `$` is rejected, so `$HOME` or `${OUT}` can't
+//! be mistaken for an expansion that never happens.
 
 /// Prefix marking an exclude pattern.
 pub const EXCLUDE_PREFIX: char = '!';
+
+/// The one variable expanded in `input:` / `output:` patterns.
+pub const TARGET_VAR: &str = "${FARM_TARGET}";
+
+/// Replace [`TARGET_VAR`] in every pattern with `target`.
+pub fn expand_target(patterns: &[String], target: &str) -> Vec<String> {
+    patterns.iter().map(|p| p.replace(TARGET_VAR, target)).collect()
+}
 
 /// Patterns of one `input:` / `output:` list, split into includes and excludes
 /// (excludes without their `!` prefix).
@@ -50,6 +63,11 @@ pub fn is_exclude(pattern: &str) -> bool {
 /// as `dir/**`, the form it is compiled to), and a list with excludes but no
 /// includes selects nothing, which is always a mistake.
 pub fn validate_patterns(field: &str, patterns: &[String]) -> Result<(), String> {
+    if let Some(pattern) = patterns.iter().find(|p| p.replace(TARGET_VAR, "").contains('$')) {
+        return Err(format!(
+            "'{field}' pattern '{pattern}' uses '$'; only {TARGET_VAR} is expanded in patterns"
+        ));
+    }
     let split = split_patterns(patterns);
     for include in &split.includes {
         glob::Pattern::new(include)
@@ -75,6 +93,20 @@ pub fn validate_patterns(field: &str, patterns: &[String]) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_target_var() {
+        let patterns = s(&["dist/${FARM_TARGET}/app", "!dist/${FARM_TARGET}/*.d", "src/**"]);
+        assert!(validate_patterns("output", &patterns).is_ok());
+        assert_eq!(
+            expand_target(&patterns, "linux-x86_64"),
+            s(&["dist/linux-x86_64/app", "!dist/linux-x86_64/*.d", "src/**"])
+        );
+        for bad in ["$HOME/x", "dist/${OUT}", "dist/$FARM_TARGET/app"] {
+            let err = validate_patterns("output", &s(&[bad])).unwrap_err();
+            assert!(err.contains("only ${FARM_TARGET}"), "{bad}: {err}");
+        }
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|p| p.to_string()).collect()

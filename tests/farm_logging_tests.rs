@@ -5,6 +5,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::TempDir;
 
+/// Log files are named `<goal>_<variant>_<target>`; without a `[target]`
+/// section the target is the host.
+fn host() -> String {
+    farm::vendor::protocol::platform::detect_host().unwrap().to_string()
+}
+
 /// Log directory of the most recent run of `goal`.
 ///
 /// Run directories are per-invocation since ADR 0001, so their names are
@@ -75,7 +81,7 @@ work:
     assert!(log_dir.exists(), "Log directory should exist");
     
     // Default file mode now creates combined log (not split stdout/stderr)
-    let combined_log = log_dir.join("test_debug.log");
+    let combined_log = log_dir.join(format!("test_debug_{}.log", host()));
     
     assert!(combined_log.exists(), "Combined log file should exist");
     
@@ -123,8 +129,8 @@ work:
     let log_dir = latest_log_dir(workspace, "test").expect("run should be recorded");
     assert!(log_dir.exists(), "Log directory should exist");
     
-    let stdout_log = log_dir.join("test_debug_stdout.log");
-    let stderr_log = log_dir.join("test_debug_stderr.log");
+    let stdout_log = log_dir.join(format!("test_debug_{}_stdout.log", host()));
+    let stderr_log = log_dir.join(format!("test_debug_{}_stderr.log", host()));
     
     assert!(stdout_log.exists(), "Stdout log file should exist in split mode");
     assert!(stderr_log.exists(), "Stderr log file should exist in split mode");
@@ -172,7 +178,7 @@ work:
     // Check that NO log files were created
     let log_dir = latest_log_dir(workspace, "test").unwrap_or_default();
     if log_dir.exists() {
-        let stdout_log = log_dir.join("test_debug_stdout.log");
+        let stdout_log = log_dir.join(format!("test_debug_{}_stdout.log", host()));
 
         // If files exist, they should be empty or minimal (just directory structure)
         if stdout_log.exists() {
@@ -220,7 +226,7 @@ work:
     // Check that NO meaningful log files were created
     let log_dir = latest_log_dir(workspace, "test").unwrap_or_default();
     if log_dir.exists() {
-        let stdout_log = log_dir.join("test_debug_stdout.log");
+        let stdout_log = log_dir.join(format!("test_debug_{}_stdout.log", host()));
         if stdout_log.exists() {
             let log_content = fs::read_to_string(&stdout_log).unwrap();
             assert!(log_content.is_empty() || log_content.trim().is_empty(), 
@@ -297,7 +303,7 @@ work:
     let log_dir = latest_log_dir(workspace, "test").expect("run should be recorded");
     assert!(log_dir.exists(), "Log directory should exist");
     
-    let combined_log = log_dir.join("test_debug.log");
+    let combined_log = log_dir.join(format!("test_debug_{}.log", host()));
     assert!(combined_log.exists(), "Combined log file should exist by default");
     
     // Check log content contains stage information

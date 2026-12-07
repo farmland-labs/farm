@@ -81,13 +81,13 @@ fn log_paths(run: &RunEntry) -> Vec<PathBuf> {
         return vec![combined];
     }
 
-    let (Some(goal), Some(variant)) = (run.goal(), run.variant()) else {
+    let Some(stem) = run.log_stem() else {
         return Vec::new();
     };
 
     [
-        run.log_dir().join(format!("{}_{}_stdout.log", goal, variant)),
-        run.log_dir().join(format!("{}_{}_stderr.log", goal, variant)),
+        run.log_dir().join(format!("{stem}_stdout.log")),
+        run.log_dir().join(format!("{stem}_stderr.log")),
     ]
     .into_iter()
     .filter(|p| p.exists())
@@ -179,14 +179,16 @@ fn run_line(run: &RunEntry) -> String {
     let mode = if run.interactive() { "tty" } else { "" };
     let short = run.short_id();
     let head = &run.build_id[..run.build_id.len() - short.len()];
+    let platform = run.manifest.as_ref().map(|m| m.platform_label()).unwrap_or_default();
 
     format!(
-        "{} {:<7} {}  {:>7} {:<3}  {}{}",
+        "{} {:<7} {}  {:>7} {:<3}  {:<14}  {}{}",
         marker,
         status,
         started_local(run),
         duration(run),
         mode.dimmed(),
+        platform.dimmed(),
         head.dimmed(),
         short.cyan().bold()
     )

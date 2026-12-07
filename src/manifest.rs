@@ -12,6 +12,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{ExecutionResult, StageResult, TaskResult};
+use crate::target::BuildPlatform;
 
 /// VCS reference info at build time.
 /// 
@@ -68,6 +69,12 @@ pub struct ReplayManifest {
     
     /// Variant used for execution
     pub variant: String,
+
+    /// Target platform the run built (`FARM_TARGET`)
+    pub target: String,
+
+    /// Host platform the run ran on (`FARM_HOST`)
+    pub host: String,
     
     /// Results for each executed operation
     pub operations: Vec<OperationManifest>,
@@ -163,7 +170,7 @@ impl ReplayManifest {
     ///
     /// v4 stores `environment` values as `sha256:<hex>` digests instead of
     /// plain values.
-    pub const SCHEMA_VERSION: u32 = 4;
+    pub const SCHEMA_VERSION: u32 = 5;
 
     /// Create the run-start stub, recording only what is known before any work
     /// happens. Rewritten in full by [`ReplayManifest::from_execution`] when the
@@ -176,6 +183,7 @@ impl ReplayManifest {
         build_id: &str,
         goal: &str,
         variant: &str,
+        platform: &BuildPlatform,
         interactive: bool,
         started_at: std::time::SystemTime,
     ) -> Self {
@@ -184,6 +192,8 @@ impl ReplayManifest {
             vcs_ref: None,
             goal: goal.to_string(),
             variant: variant.to_string(),
+            target: platform.target.to_string(),
+            host: platform.host.to_string(),
             operations: Vec::new(),
             environment: BTreeMap::new(),
             success: false,
@@ -212,6 +222,7 @@ impl ReplayManifest {
         build_id: &str,
         goal: &str,
         variant: &str,
+        platform: &BuildPlatform,
         result: &ExecutionResult,
         environment: BTreeMap<String, String>,
         workspace: &Path,
@@ -233,6 +244,8 @@ impl ReplayManifest {
             vcs_ref,
             goal: goal.to_string(),
             variant: variant.to_string(),
+            target: platform.target.to_string(),
+            host: platform.host.to_string(),
             operations,
             environment,
             success: result.success,
@@ -317,6 +330,21 @@ impl ReplayManifest {
         warnings
     }
     
+    /// The target, plus the host when the run was a cross build
+    /// (`macos-x86_64 on macos-aarch64`).
+    pub fn platform_label(&self) -> String {
+        use crate::vendor::protocol::platform::Platform;
+        let native = match (Platform::parse(&self.target), Platform::parse(&self.host)) {
+            (Ok(target), Ok(host)) => target.is_native_on(&host),
+            _ => true,
+        };
+        if native {
+            self.target.clone()
+        } else {
+            format!("{} on {}", self.target, self.host)
+        }
+    }
+
     /// Get a summary of the execution for display
     pub fn summary(&self) -> String {
         let operation_status: Vec<_> = self.operations.iter()
@@ -324,9 +352,10 @@ impl ReplayManifest {
             .collect();
         
         format!(
-            "Build {} ({}) - {} in {}ms\nOperations: {}",
+            "Build {} ({}, {}) - {} in {}ms\nOperations: {}",
             self.build_id,
             self.variant,
+            self.platform_label(),
             if self.success { "SUCCESS" } else { "FAILED" },
             self.duration_ms,
             operation_status.join(", ")
@@ -458,6 +487,8 @@ mod tests {
             }),
             goal: "build".to_string(),
             variant: "debug".to_string(),
+            target: "linux-x86_64".to_string(),
+            host: "linux-x86_64".to_string(),
             operations: vec![
                 OperationManifest {
                     label: "compile".to_string(),
@@ -517,6 +548,8 @@ mod tests {
             vcs_ref: None,
             goal: "test".to_string(),
             variant: "default".to_string(),
+            target: "linux-x86_64".to_string(),
+            host: "linux-x86_64".to_string(),
             operations: vec![
                 OperationManifest {
                     label: "unit-tests".to_string(),
@@ -556,11 +589,10 @@ mod tests {
         assert!(summary.contains("integration: ✗"));
     }
 
-    /// v2 manifests have no `status` field. They were only ever written after a
-    /// run finished, so `run_status` must resolve them through `success` rather
-    /// than reporting them as still running.
+    /// Manifests written before runs had a target (schema < 5) are not read:
+    /// the run directory is then treated like one without a manifest.
     #[test]
-    fn legacy_v2_manifest_resolves_status_from_success() {
+    fn manifest_without_target_is_rejected() {
         let v2 = r#"{
             "build_id": "old-build",
             "goal": "test",
@@ -573,10 +605,7 @@ mod tests {
             "schema_version": 2
         }"#;
 
-        let parsed: ReplayManifest = serde_json::from_str(v2).unwrap();
-        assert_eq!(parsed.status, None);
-        assert_eq!(parsed.run_status(), RunStatus::Fail);
-        assert!(!parsed.interactive);
+        assert!(serde_json::from_str::<ReplayManifest>(v2).is_err());
     }
 
     #[test]
@@ -585,6 +614,7 @@ mod tests {
             "b-1",
             "test",
             "default",
+            &BuildPlatform::native(crate::vendor::protocol::platform::Platform::parse("linux-x86_64").unwrap()),
             true,
             std::time::SystemTime::UNIX_EPOCH,
         );
@@ -593,5 +623,6 @@ mod tests {
         assert!(stub.interactive);
         assert!(!stub.success);
         assert_eq!(stub.created_at, "1970-01-01T00:00:00+00:00");
+        assert_eq!((stub.target.as_str(), stub.host.as_str()), ("linux-x86_64", "linux-x86_64"));
     }
 }

@@ -153,7 +153,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     match args.command {
-        Some(Commands::Run { goal, farmfile, variant, farm_dir, build_id, silent, log_output, only, split_streams, no_cache, analyze, track_workspace, track_paths, track_excludes, keep_snapshots, non_interactive }) => {
+        Some(Commands::Run { goal, target, farmfile, variant, farm_dir, build_id, silent, log_output, only, split_streams, no_cache, analyze, track_workspace, track_paths, track_excludes, keep_snapshots, non_interactive }) => {
             // For subcommands, we can't easily detect if arg was explicitly set via clap
             // So we use a heuristic: if Farmfile != default, it was likely explicitly set
             let explicitly_set = farmfile != Path::new("Farmfile");
@@ -163,6 +163,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 farmfile,
                 variant,
                 goal: Some(goal),
+                target,
                 farm_dir,
                 build_id,
                 silent,
@@ -229,6 +230,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some(Commands::Completions { shell }) => {
             crate::cmd::completion::handle_completions_command(&shell)
+        }
+        Some(Commands::Targets { farmfile }) => {
+            let explicitly_set = farmfile != Path::new("Farmfile");
+            let farmfile = resolve_farmfile(farmfile, explicitly_set);
+            crate::cmd::targets::handle_targets_command(farmfile)
         }
         Some(Commands::Version) => {
             if std::io::IsTerminal::is_terminal(&std::io::stderr()) {

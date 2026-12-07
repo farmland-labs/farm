@@ -128,8 +128,9 @@ work: echo "goal=$FARM_GOAL"
     );
 }
 
-/// The goal moved from `FARM_TARGET` to `FARM_GOAL`: farm no longer sets
-/// `FARM_TARGET`, and a Farmfile that still reads it gets a warning.
+/// The goal is `FARM_GOAL`; `FARM_TARGET` is the target platform. Without
+/// a `[target]` section that is the host, and a Farmfile reading
+/// `FARM_TARGET` gets a warning (it may still mean the goal there).
 #[test]
 fn test_farm_target_is_no_longer_the_goal() {
     isolate_test_env();
@@ -139,7 +140,7 @@ fn test_farm_target_is_no_longer_the_goal() {
     let farmfile = r#"version: 1
 
 [operation.show]
-work: echo "goal=$FARM_GOAL old=[$FARM_TARGET]"
+work: echo "goal=$FARM_GOAL target=[$FARM_TARGET] host=[$FARM_HOST]"
 "#;
     fs::write(workspace.join("Farmfile"), farmfile).unwrap();
 
@@ -153,6 +154,19 @@ work: echo "goal=$FARM_GOAL old=[$FARM_TARGET]"
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "farm run should succeed. stderr={stderr}");
-    assert!(stdout.contains("goal=show old=[]"), "stdout={stdout}");
+    let host = farm::vendor::protocol::platform::detect_host().unwrap();
+    assert!(stdout.contains(&format!("goal=show target=[{host}] host=[{host}]")), "stdout={stdout}");
     assert!(stderr.contains("uses FARM_TARGET") && stderr.contains("FARM_GOAL"), "stderr={stderr}");
+
+    // With a `[target]` section, FARM_TARGET clearly is the platform: no warning.
+    let farmfile = format!("version: 1\n\n[target]\n{host}\n\n[operation.show]\nwork: echo \"target=$FARM_TARGET\"\n");
+    fs::write(workspace.join("Farmfile"), farmfile).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_farm"))
+        .current_dir(workspace)
+        .args(["run", "show", "--no-cache"])
+        .output()
+        .expect("Failed to execute farm");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr={stderr}");
+    assert!(!stderr.contains("uses FARM_TARGET"), "stderr={stderr}");
 }

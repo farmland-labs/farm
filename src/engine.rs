@@ -17,7 +17,9 @@ use crate::stage::Stage;
 use crate::task::Context;
 use crate::env::CapturedEnv;
 use crate::build_logger::{BuildLogger, LogMode};
-use crate::cache::{CacheLookup, CacheResult, compute_target_key, hash_file_patterns};
+use crate::cache::{CacheLookup, CacheResult, KeyScope, compute_target_key, hash_file_patterns};
+use crate::target::BuildPlatform;
+use crate::vendor::parse::pattern::expand_target;
 use crate::manifest::ReplayManifest;
 use crate::retention::{self, RetentionPolicy};
 use crate::work_hash::compute_work_hash;
@@ -28,6 +30,8 @@ use crate::vendor::parse::{CacheConfig, EnvValue};
 pub struct ExecutionContext {
     pub goal: String,
     pub variant: String,
+    /// Target platform of this run and the host it runs on
+    pub platform: BuildPlatform,
     pub workspace: PathBuf,
     pub farm_dir: PathBuf,
     pub run_dir: PathBuf,
@@ -105,10 +109,11 @@ impl Executor {
         }
     }
 
-    /// Execute a plan for a specific goal and variant
+    /// Execute a plan for a specific goal, variant and target platform.
+    /// `platform` comes from [`crate::target::select`].
+    // TODO: bundle the run options into a struct; the list keeps growing.
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn execute_plan(&self, plan: &Plan, goal: &str, variant: &str, silent: bool, log_output: &str, skip_deps: bool, split_streams: bool, no_cache: bool, interactive: bool, build_id: Option<&str>) -> Result<ExecutionResult, String> {
+    pub fn execute_plan(&self, plan: &Plan, goal: &str, variant: &str, platform: &BuildPlatform, silent: bool, log_output: &str, skip_deps: bool, split_streams: bool, no_cache: bool, interactive: bool, build_id: Option<&str>) -> Result<ExecutionResult, String> {
         let start_time = SystemTime::now();
         // From here on SIGINT/SIGTERM/SIGHUP stop the running operation and
         // the run ends as `cancelled` instead of killing farm outright.
@@ -165,6 +170,8 @@ impl Executor {
         ident::validate_build_id(&effective_build_id).map_err(|e| e.to_string())?;
         ident::validate_name("goal", goal).map_err(|e| e.to_string())?;
         ident::validate_name("variant", variant).map_err(|e| e.to_string())?;
+        // The target names the log file too; a platform name is a plain name.
+        let target = platform.target.to_string();
 
         let run_dir = farm_dir.join("run").join(&effective_build_id);
         let log_dir = run_dir.join("log");
@@ -173,17 +180,17 @@ impl Executor {
         // Stub manifest, so an in-flight run is discoverable and a crashed one is
         // distinguishable from a running one. Rewritten in full at completion.
         // Best-effort: failing to write it must not abort the build.
-        if let Err(e) = ReplayManifest::running(&effective_build_id, goal, variant, interactive, start_time)
+        if let Err(e) = ReplayManifest::running(&effective_build_id, goal, variant, platform, interactive, start_time)
             .write_to(&run_dir)
         {
             warn!(error = %e, "Failed to write run-start manifest");
         }
 
-        // Prune older runs of this goal + variant. Runs *after* the stub above,
+        // Prune older runs of this goal + variant + target. Runs *after* the stub above,
         // so the run about to execute is protected by its own `running` status.
         // Housekeeping failures are logged, never fatal.
         let policy = RetentionPolicy::default();
-        let pruned = retention::prune(&farm_dir, goal, variant, &policy);
+        let pruned = retention::prune(&farm_dir, goal, variant, &target, &policy);
         let orphans = retention::prune_orphans(&farm_dir, &policy);
         let removed = pruned.removed.len() + orphans.removed.len();
         if removed > 0 {
@@ -194,11 +201,12 @@ impl Executor {
         }
 
         // Create build logger
-        let logger = BuildLogger::new(&log_dir, goal, variant, log_mode)?;
+        let logger = BuildLogger::new(&log_dir, goal, variant, &target, log_mode)?;
 
         let mut exec_ctx = ExecutionContext {
             goal: goal.to_string(),
             variant: variant.to_string(),
+            platform: platform.clone(),
             workspace: self.workspace.clone(),
             farm_dir,
             run_dir,
@@ -212,7 +220,7 @@ impl Executor {
             globals: plan.globals.clone(),
         };
 
-        info_icon!("🎬", goal = %goal, variant = %variant, skip_deps = %skip_deps, "Starting execution");
+        info_icon!("🎬", goal = %goal, variant = %variant, target = %platform.target, host = %platform.host, skip_deps = %skip_deps, "Starting execution");
         
         // Find stages that match the goal and variant
         let execution_order = self.resolve_execution_order(plan, goal, variant, skip_deps)?;
@@ -222,6 +230,9 @@ impl Executor {
         }
 
         info!(order = ?execution_order.iter().map(|s| &s.label).collect::<Vec<_>>(), "Execution order");
+
+        // `requires_host:` is a check before anything runs, not a filter.
+        crate::target::check_requires_host(&execution_order, &platform.host)?;
 
         // Execute stages in dependency order
         let mut executed_stages = Vec::new();
@@ -279,6 +290,7 @@ impl Executor {
             &effective_build_id,
             goal,
             variant,
+            platform,
             &result,
             build_env,
             &self.workspace,
@@ -296,6 +308,8 @@ impl Executor {
             "build_id": effective_build_id,
             "goal": goal,
             "variant": variant,
+            "target": target,
+            "host": platform.host.to_string(),
         });
         let work_path = exec_ctx.run_dir.join("work.json");
         if let Err(e) = crate::private_fs::write_private(&work_path, serde_json::to_string_pretty(&work_json).unwrap_or_default()) {
@@ -428,11 +442,18 @@ impl Executor {
         // (BLAKE3 over a small JSON doc).
         let work_hash = compute_work_hash(stage);
 
+        // `${FARM_TARGET}` in `input:` / `output:` names this run's target, so
+        // each target's files have their own path (and cache entry).
+        let target = exec_ctx.platform.target.to_string();
+        let host = exec_ctx.platform.host.to_string();
+        let inputs = expand_target(&stage.inputs, &target);
+        let outputs = expand_target(&stage.outputs, &target);
+
         // Check cache if inputs are declared. With outputs, a hit also needs
         // the outputs to be present and unchanged; without outputs, a hit
         // means the operation already succeeded with exactly these inputs
         // (input change detection), so it is skipped until they change.
-        let target_key = if !stage.inputs.is_empty() {
+        let target_key = if !inputs.is_empty() {
             // Compute target key for cache lookup. The fingerprint covers
             // every task's argv, the operation's definition and the
             // `[env]` globals (see `cache::operation_fingerprint`).
@@ -442,13 +463,14 @@ impl Executor {
             // Global env_key are added as Capture, stage env overrides (downstream wins)
             let merged_env = self.merge_cache_env(&exec_ctx.cache_config, &stage.declared_env);
             
-            match compute_target_key(&exec_ctx.workspace, &stage.inputs, &command, &merged_env, &stage.label, &exec_ctx.variant) {
+            let scope = KeyScope { variant: &exec_ctx.variant, target: &target, host: &host };
+            match compute_target_key(&exec_ctx.workspace, &inputs, &command, &merged_env, &stage.label, &scope) {
                 Ok(Some(key)) => {
                     // Check cache
                     let cache_result = exec_ctx.cache.lookup(&key);
                     
                     if let CacheResult::Hit { target_key, content_hash: None, .. } = &cache_result {
-                        if stage.outputs.is_empty() {
+                        if outputs.is_empty() {
                             crate::outln!("⏭️  Inputs unchanged, skipping operation: {} (key: {})", stage.label, target_key.short());
                             info_icon!("⏭", stage = %stage.label, key = %target_key.short(), "Inputs unchanged since last successful run");
                             let stage_duration = stage_start.elapsed()
@@ -468,7 +490,7 @@ impl Executor {
                     }
                     if let CacheResult::Hit { target_key, content_hash: Some(content_hash), .. } = &cache_result {
                         // Verify outputs exist and match stored hash
-                        match hash_file_patterns(&exec_ctx.workspace, &stage.outputs, &stage.label) {
+                        match hash_file_patterns(&exec_ctx.workspace, &outputs, &stage.label) {
                             Ok(Some(current_hash)) if current_hash == *content_hash => {
                                 // Cache hit - outputs verified!
                                 crate::outln!("⚡ Cache hit for operation: {} (key: {})", stage.label, target_key.short());
@@ -544,6 +566,9 @@ impl Executor {
         }
         env.map.insert("FARM_VARIANT".into(), exec_ctx.variant.clone().into());
         env.map.insert("FARM_GOAL".into(), exec_ctx.goal.clone().into());
+        for (key, value) in exec_ctx.platform.env() {
+            env.map.insert(key.into(), value.into());
+        }
         env.map.insert("FARM_WORKSPACE".into(), exec_ctx.workspace.to_string_lossy().to_string().into());
         env.map.insert("FARM_DIR".into(), exec_ctx.farm_dir.to_string_lossy().to_string().into());
         env.map.insert("FARM_LOG_DIR".into(), exec_ctx.logger.log_dir().to_string_lossy().to_string().into());
@@ -611,10 +636,10 @@ impl Executor {
             if let Some(key) = target_key {
                 // Hash actual output files for content verification. Without
                 // outputs, the entry records the successful run only.
-                let output_hash = if stage.outputs.is_empty() {
+                let output_hash = if outputs.is_empty() {
                     Ok(Some(None))
                 } else {
-                    hash_file_patterns(&exec_ctx.workspace, &stage.outputs, &stage.label).map(|h| h.map(Some))
+                    hash_file_patterns(&exec_ctx.workspace, &outputs, &stage.label).map(|h| h.map(Some))
                 };
                 match output_hash {
                     Ok(Some(content_hash)) => {
