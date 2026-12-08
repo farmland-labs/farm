@@ -174,6 +174,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 non_interactive,
                 verbose: args.verbose,
                 strict: args.strict,
+                goals_only: args.goals_only,
                 command: None,
             };
             

@@ -107,6 +107,12 @@ farm
 # Run a goal (and its dependencies)
 farm run build
 
+# Run an internal operation directly (warns: it is not exported as a goal)
+farm run build_app
+
+# Accept goals only, as build agents do (an operation name fails)
+farm run --goals-only build
+
 # Run with a specific variant
 farm run build --variant debug
 
@@ -165,10 +171,12 @@ windows-x86_64: linux-x86_64
 NODE_ENV=production
 RUST_LOG=warn
 
-# User-facing goal names mapped to operation labels (entry points).
+# The Farmfile's public interface: goal names mapped to operation labels.
+# A bare name exports the operation of the same name (`prepare: prepare`).
 [goal]
 build: build_app
 test: run_tests
+prepare
 
 [operation.prepare]
 work: mkdir -p build
@@ -202,7 +210,7 @@ Section reference:
 | `[variant]` | Build variants selectable via `--variant` |
 | `[target]` | Target platforms and the hosts that can cross-build them (see [Targets and hosts](#targets)) |
 | `[env]` | Env vars set for all operations (see [`[env]` Section](#env-section)) |
-| `[goal]` | Friendly goal names → operation labels |
+| `[goal]` | The public interface: goal names → operation labels; a bare name exports the operation of the same name. Build agents (`--goals-only`) can run goals only; other operations are internal |
 | `[cache]` | Global cache config (see [`[cache]` Configuration Section](#cache-configuration-section)) |
 | `[.<name>]` / `[operation.<name>]` | An operation: `work:`, `after:`, `help:`, `input:`, `output:`, `env:`, `variant:`, `requires_host:` (see [Operations](#operations)) |
 
@@ -550,7 +558,8 @@ for input gets EOF and fails fast rather than hanging.
 |--------|-------------|
 | `-f, --farmfile` | Path to Farmfile (default: `Farmfile`) |
 | `--variant` | Variant to use for execution (default: `default`) |
-| `--goal` | Goal to reach (goal name or operation label) |
+| `--goal` | Goal to reach (a goal; an operation label runs with a warning) |
+| `--goals-only` | Accept only goals from `[goal]`, never an operation directly (how build agents run farm) |
 | `--target` | Target platform to build (default: the host, or the `[target]` entry native to it) |
 | `--farm-dir` | Directory for runtime files (logs, cache) |
 | `--build-id` | Build ID for run isolation (default: goal name) |

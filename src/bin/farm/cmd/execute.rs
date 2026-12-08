@@ -71,8 +71,20 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
         }
     };
     
-    // Resolve goal: if it's a goal name, map it to the operation label
-    let resolved_goal = plan.resolve_goal(&goal);
+    // Resolve goal: a goal name maps to its operation label; an operation
+    // label runs directly with a warning, unless --goals-only.
+    let resolved_goal = match crate::cmd::goal::resolve(
+        plan.goals(),
+        |label| plan.stages.iter().any(|s| s.label == label),
+        &goal,
+        args.goals_only,
+    ) {
+        Ok(label) => label,
+        Err(e) => {
+            farm::errln!("❌ {}", e);
+            std::process::exit(1);
+        }
+    };
     if resolved_goal != goal {
         info!("Resolved goal '{}' to operation '{}'", goal, resolved_goal);
     }

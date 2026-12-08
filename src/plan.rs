@@ -132,15 +132,9 @@ impl Plan {
         Ok(())
     }
 
-    /// Resolve a goal string to an operation label.
-    /// If goal is a goal name, returns the corresponding operation label.
-    /// Otherwise returns the goal unchanged (assumed to be an operation label).
-    pub fn resolve_goal(&self, goal: &str) -> String {
-        if let Some(operation) = self.goals.get(goal) {
-            operation.clone()
-        } else {
-            goal.to_string()
-        }
+    /// The goals of the plan (`[goal]` section): goal name → operation label.
+    pub fn goals(&self) -> &HashMap<String, String> {
+        &self.goals
     }
 
     /// Returns the number of goals defined in the plan

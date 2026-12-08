@@ -36,10 +36,10 @@ pub(crate) struct Args {
     )]
     pub(crate) variant: String,
 
-    /// The goal to reach (a goal name or an operation label)
+    /// The goal to reach (a goal, or an operation label with a warning)
     #[arg(
         long,
-        help = "The goal to reach: a goal name or an operation label (env: FARM_GOAL)",
+        help = "The goal to reach: a goal from [goal], or an operation label (warns; refused with --goals-only) (env: FARM_GOAL)",
         add = ArgValueCandidates::new(crate::cmd::completion::goal_candidates)
     )]
     pub(crate) goal: Option<String>,
@@ -132,6 +132,16 @@ pub(crate) struct Args {
         help = "Fail on unrecognised Farmfile content instead of warning and ignoring it (env: FARM_STRICT)"
     )]
     pub(crate) strict: bool,
+
+    /// Run only goals exported in the `[goal]` section, never an operation
+    /// directly. Build agents run farm this way, so the `[goal]` section is
+    /// the interface they can reach.
+    #[arg(
+        long,
+        global = true,
+        help = "Run only goals exported in the Farmfile's [goal] section, never an operation directly"
+    )]
+    pub(crate) goals_only: bool,
 
     #[command(subcommand)]
     pub(crate) command: Option<Commands>,
