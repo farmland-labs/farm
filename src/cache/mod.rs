@@ -1,15 +1,15 @@
 //! SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Cache module for target key computation and cache management
+//! Cache module for operation key computation and cache management
 //!
-//! Enables intelligent cache reuse by computing target keys from:
+//! Enables intelligent cache reuse by computing operation keys from:
 //! - Input file patterns (hashed content)
 //! - Command string
 //! - Declared environment variables
 
 mod fingerprint;
 mod location;
-mod target_key;
+mod operation_key;
 mod lookup;
 mod patterns;
 mod store;
@@ -17,7 +17,7 @@ pub mod analyze;
 
 pub use fingerprint::operation_fingerprint;
 pub use location::cache_dir;
-pub use target_key::{KeyScope, TargetKey, compute_target_key, hash_file_patterns};
+pub use operation_key::{KeyScope, OperationKey, compute_operation_key, hash_file_patterns};
 pub use lookup::{CacheLookup, CacheResult};
 pub use patterns::PatternSet;
 pub use store::{CacheStore, CacheEntry, VcsMetadata};

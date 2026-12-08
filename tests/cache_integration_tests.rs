@@ -641,7 +641,7 @@ output: output.txt
 // Symptom: with `--variant debug` then `--variant release` then
 // `--variant debug` again, the third run re-executes instead of
 // hitting the cache entry seeded by run #1. The cache key
-// derivation in `farm/src/cache/target_key.rs:90` does fold the
+// derivation in `farm/src/cache/operation_key.rs:90` does fold the
 // variant into the SHA so K_debug ≠ K_release, but something in
 // the restore path appears to be invalidating K_debug after
 // release runs. Possibly cache restoration fails when the

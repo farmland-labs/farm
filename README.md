@@ -218,7 +218,7 @@ drops the keyword. Fields:
 | `after: a, b` | Operations that must run first (or one per indented line). |
 | `help: <text>` | One-line description, shown in `farm plan` (`goal -> operation  # text`) and in shell completion. |
 | `input:` / `output:` | Glob patterns (comma-separated or one per indented line). A `!` prefix excludes: a file is selected if it matches an include and no exclude, e.g. `!firmware/**`. `!dir/` is short for `!dir/**`. A list of only excludes is an error. Note `*` does not cross `/`; use `dir/**/*` for all files below `dir`, or the shorthand `dir/` (a trailing `/` means everything below the directory, at any depth; the root `/` alone is not expanded). |
-| `env: KEY, KEY=value` | Env that is part of the cache key (see [Target Cache](#target-cache-system)). |
+| `env: KEY, KEY=value` | Env that is part of the cache key (see [Operation Cache](#operation-cache-system)). |
 | `requires_host: <pattern>` | The host this operation needs, e.g. `macos-*`. A run that includes it fails before anything runs on another host (see [Targets and hosts](#targets)). |
 
 In `input:` and `output:`, `${FARM_TARGET}` is replaced by the run's target
@@ -577,7 +577,7 @@ for input gets EOF and fails fast rather than hanging.
 | `farm ctx` | Manage contexts (build-state isolation) — see [Contexts](#contexts) |
 | `farm log [goal]` | Show, list or diff the logs of previous runs |
 | `farm replay <goal\|build-id>` | Re-run a build from a preserved run directory |
-| `farm cache [list]` | List cached targets (`farm cache` alone lists too) |
+| `farm cache [list]` | List cached operations (`farm cache` alone lists too) |
 | `farm cache show <key>` | Show a cache entry by key prefix |
 | `farm cache stats` | Show cache statistics |
 | `farm cache clear` | Clear all cache entries |
@@ -602,7 +602,7 @@ echo 'farm completions fish | source'  >> ~/.config/fish/config.fish
 PowerShell: add `farm completions powershell | Out-String | Invoke-Expression`
 to `$PROFILE`.
 
-## Target Cache System
+## Operation Cache System
 
 Farm includes an cache system that **skips re-execution of stages when inputs haven't changed**. This  speeds up builds by avoiding redundant work.
 
@@ -748,12 +748,12 @@ Here, Farm determines "should we run `cargo build` at all?" based on content has
 **Farm's job:** Skip entire stages when nothing changed.  
 **Ninja/Make's job:** Within a stage, do minimal incremental work.
 
-### Target Key Computation
+### Operation Key Computation
 
-A **target key** uniquely identifies a build configuration. It is computed as:
+A **operation key** uniquely identifies a build configuration. It is computed as:
 
 ```
-target_key = SHA256(inputs_hash + command_hash + env_hash + variant_hash + platform_hash)
+operation_key = SHA256(inputs_hash + command_hash + env_hash + variant_hash + platform_hash)
 ```
 
 The `variant_hash` ensures different `--variant` builds never share a key.
@@ -815,7 +815,7 @@ Environment variables are sorted by name before hashing for determinism.
 │    YES                                                                   │
 │     │                                                                    │
 │     ▼                                                                    │
-│  Compute target_key = SHA256(inputs + operation + env + variant)         │
+│  Compute operation_key = SHA256(inputs + operation + env + variant)         │
 │     │                                                                    │
 │     ▼                                                                    │
 │  Lookup key in .farm/cache/<ctx>/index.json                              │
@@ -965,20 +965,20 @@ Making `after:` automatically imply "include all outputs" would be incorrect in 
 | Item | Details |
 |------|---------|
 | Location | `.farm/cache/<ctx>/index.json`, one index per context (branch) |
-| Format | JSON map of `target_key → CacheEntry` |
-| CacheEntry | `{ target_key, content_hash, stage_name, stage_variant, parcel_ref, vcs, created_at }` |
+| Format | `{ version: 2, entries }`, a JSON map of `operation_key → CacheEntry`. An index of another version is ignored (the cache starts empty) |
+| CacheEntry | `{ operation_key, content_hash, stage_name, stage_variant, parcel_ref, vcs, created_at }` |
 | Scope | Per workspace and context: a branch never uses entries another branch wrote (not shared between machines) |
 
 ### Cache Commands
 
 ```bash
-farm cache list              # List all cached targets
+farm cache list              # List all cached operations
 farm cache stats             # Show cache statistics  
 farm cache clear             # Clear all entries
 farm cache clear -y          # Clear without confirmation
 farm cache remove <id>       # Remove by stage name or key prefix
 farm cache remove build      # Remove cache entry for 'build' stage
-farm cache remove 34f8       # Remove by partial target key match
+farm cache remove 34f8       # Remove by partial operation key match
 ```
 
 ### Debugging Cache Issues
@@ -991,9 +991,9 @@ RUST_LOG=farm::cache=debug farm run build
 
 Example output:
 ```
-[build] Computing target key for 2 input patterns
+[build] Computing operation key for 2 input patterns
 [build] Hashed 19 files, 33549 total bytes in 2.2ms (parallel)
-[build] Computed target key: 34f874672a303c72
+[build] Computed operation key: 34f874672a303c72
 ⚡ Cache hit for stage: build (key: 34f874672a30)
 ```
 
@@ -1066,7 +1066,7 @@ when the entry was written:
 
 ```
 On cache lookup (when both `input:` and `output:` are declared):
-1. Compute target_key = SHA256(inputs + command + env + variant)
+1. Compute operation_key = SHA256(inputs + command + env + variant)
 2. Find the cache entry for that key
 3. Re-hash the current `output:` files:
      • hash == stored content_hash       → cache HIT  (skip execution)
@@ -1081,11 +1081,11 @@ So a deleted or altered output simply turns into a rebuild — there is no
 
 **Question:** Can hash collisions cause wrong cached outputs to be served?
 
-**Answer:** Astronomically unlikely. Farm uses SHA-256 for target key computation.
+**Answer:** Astronomically unlikely. Farm uses SHA-256 for operation key computation.
 
-**Target key composition:**
+**Operation key composition:**
 ```
-target_key = SHA256(inputs_hash || command_hash || env_hash || variant_hash)
+operation_key = SHA256(inputs_hash || command_hash || env_hash || variant_hash)
 ```
 
 **Collision probability:**
@@ -1230,7 +1230,7 @@ RUST_LOG=farm::cache=debug farm run build
 
 Check the output:
 - **"Hashing N input files"** — Are all expected files included?
-- **"Computed target key: XXX"** — Does it change when you expect it to?
+- **"Computed operation key: XXX"** — Does it change when you expect it to?
 
 #### Quick Reference: Common Project Types
 

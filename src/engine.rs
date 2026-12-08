@@ -17,7 +17,7 @@ use crate::stage::Stage;
 use crate::task::Context;
 use crate::env::CapturedEnv;
 use crate::build_logger::{BuildLogger, LogMode};
-use crate::cache::{CacheLookup, CacheResult, KeyScope, compute_target_key, hash_file_patterns};
+use crate::cache::{CacheLookup, CacheResult, KeyScope, compute_operation_key, hash_file_patterns};
 use crate::target::BuildPlatform;
 use crate::vendor::parse::pattern::expand_target;
 use crate::manifest::ReplayManifest;
@@ -453,8 +453,8 @@ impl Executor {
         // the outputs to be present and unchanged; without outputs, a hit
         // means the operation already succeeded with exactly these inputs
         // (input change detection), so it is skipped until they change.
-        let target_key = if !inputs.is_empty() {
-            // Compute target key for cache lookup. The fingerprint covers
+        let operation_key = if !inputs.is_empty() {
+            // Compute operation key for cache lookup. The fingerprint covers
             // every task's argv, the operation's definition and the
             // `[env]` globals (see `cache::operation_fingerprint`).
             let command = crate::cache::operation_fingerprint(stage, &exec_ctx.globals);
@@ -464,15 +464,15 @@ impl Executor {
             let merged_env = self.merge_cache_env(&exec_ctx.cache_config, &stage.declared_env);
             
             let scope = KeyScope { variant: &exec_ctx.variant, target: &target, host: &host };
-            match compute_target_key(&exec_ctx.workspace, &inputs, &command, &merged_env, &stage.label, &scope) {
+            match compute_operation_key(&exec_ctx.workspace, &inputs, &command, &merged_env, &stage.label, &scope) {
                 Ok(Some(key)) => {
                     // Check cache
                     let cache_result = exec_ctx.cache.lookup(&key);
                     
-                    if let CacheResult::Hit { target_key, content_hash: None, .. } = &cache_result {
+                    if let CacheResult::Hit { operation_key, content_hash: None, .. } = &cache_result {
                         if outputs.is_empty() {
-                            crate::outln!("⏭️  Inputs unchanged, skipping operation: {} (key: {})", stage.label, target_key.short());
-                            info_icon!("⏭", stage = %stage.label, key = %target_key.short(), "Inputs unchanged since last successful run");
+                            crate::outln!("⏭️  Inputs unchanged, skipping operation: {} (key: {})", stage.label, operation_key.short());
+                            info_icon!("⏭", stage = %stage.label, key = %operation_key.short(), "Inputs unchanged since last successful run");
                             let stage_duration = stage_start.elapsed()
                                 .map_err(|e| format!("Failed to calculate stage duration: {}", e))?
                                 .as_millis() as u64;
@@ -482,19 +482,19 @@ impl Executor {
                                 success: true,
                                 duration_ms: stage_duration,
                                 task_results: vec![],  // No tasks executed (inputs unchanged)
-                                cache_key: Some(target_key.short().to_string()),
+                                cache_key: Some(operation_key.short().to_string()),
                                 cache_hit: true,
                                 work_hash: work_hash.clone(),
                             });
                         }
                     }
-                    if let CacheResult::Hit { target_key, content_hash: Some(content_hash), .. } = &cache_result {
+                    if let CacheResult::Hit { operation_key, content_hash: Some(content_hash), .. } = &cache_result {
                         // Verify outputs exist and match stored hash
                         match hash_file_patterns(&exec_ctx.workspace, &outputs, &stage.label) {
                             Ok(Some(current_hash)) if current_hash == *content_hash => {
                                 // Cache hit - outputs verified!
-                                crate::outln!("⚡ Cache hit for operation: {} (key: {})", stage.label, target_key.short());
-                                info_icon!("⚡", stage = %stage.label, key = %target_key.short(), "Cache hit - outputs verified");
+                                crate::outln!("⚡️ Cache hit for operation: {} (key: {})", stage.label, operation_key.short());
+                                info_icon!("⚡", stage = %stage.label, key = %operation_key.short(), "Cache hit - outputs verified");
                                 
                                 let stage_duration = stage_start.elapsed()
                                     .map_err(|e| format!("Failed to calculate stage duration: {}", e))?
@@ -506,7 +506,7 @@ impl Executor {
                                     success: true,
                                     duration_ms: stage_duration,
                                     task_results: vec![],  // No tasks executed (cached)
-                                    cache_key: Some(target_key.short().to_string()),
+                                    cache_key: Some(operation_key.short().to_string()),
                                     cache_hit: true,
                                     work_hash: work_hash.clone(),
                                 });
@@ -536,7 +536,7 @@ impl Executor {
                     // Patterns are validated when the Farmfile loads, so this is
                     // an I/O or glob traversal failure: fail rather than silently
                     // running the stage uncached.
-                    error!(stage = %stage.label, error = %e, "Failed to compute target key");
+                    error!(stage = %stage.label, error = %e, "Failed to compute operation key");
                     return Err(format!("Stage '{}': failed to compute cache key: {}", stage.label, e));
                 }
             }
@@ -623,7 +623,7 @@ impl Executor {
             success: stage_success,
             duration_ms: stage_duration,
             task_results,
-            cache_key: target_key.as_ref().map(|k| k.short().to_string()),
+            cache_key: operation_key.as_ref().map(|k| k.short().to_string()),
             cache_hit: false,
             work_hash,
         };
@@ -632,8 +632,8 @@ impl Executor {
             crate::outln!("\n✔️   Operation '{}' completed successfully in {}ms\n", stage.label, stage_duration);
             info!(stage = %stage.label, duration_ms = stage_duration, "Operation completed successfully");
             
-            // Store cache entry on success if we computed a target key (requires inputs declared)
-            if let Some(key) = target_key {
+            // Store cache entry on success if we computed an operation key (requires inputs declared)
+            if let Some(key) = operation_key {
                 // Hash actual output files for content verification. Without
                 // outputs, the entry records the successful run only.
                 let output_hash = if outputs.is_empty() {

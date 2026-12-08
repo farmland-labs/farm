@@ -2,7 +2,7 @@
 
 //! Local cache metadata storage
 //!
-//! Stores target_key → content_hash mappings in a simple JSON file.
+//! Stores operation_key → content_hash mappings in a simple JSON file.
 //! This is the local index that points to actual parcel content.
 
 use std::collections::HashMap;
@@ -178,8 +178,8 @@ impl VcsMetadata {
 /// A single cache entry
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CacheEntry {
-    /// The target key this entry belongs to
-    pub target_key: String,
+    /// The operation key this entry belongs to
+    pub operation_key: String,
     /// Content hash of the cached outputs. `None` for an operation that
     /// declares inputs but no outputs: the entry only records that it
     /// succeeded with these inputs, so it is skipped until they change.
@@ -214,17 +214,27 @@ pub struct CacheEntry {
 struct CacheMetadata {
     /// Version for future schema migrations
     version: u32,
-    /// Map of target_key → cache entry
+    /// Map of operation_key → cache entry
     entries: HashMap<String, CacheEntry>,
 }
+
+/// `index.json` format version. Version 2 renamed `target_key` to
+/// `operation_key`; an index with another version is not read.
+const CACHE_INDEX_VERSION: u32 = 2;
 
 impl CacheMetadata {
     fn new() -> Self {
         Self {
-            version: 1,
+            version: CACHE_INDEX_VERSION,
             entries: HashMap::new(),
         }
     }
+}
+
+/// Just the version of an `index.json`, read before the entries.
+#[derive(Deserialize)]
+struct CacheIndexVersion {
+    version: u32,
 }
 
 /// Largest `index.json` farm will read. A bigger file is treated like
@@ -238,7 +248,8 @@ pub const MAX_CACHE_ENTRIES: usize = 10_000;
 /// Read `index.json`. A file that is too large or does not parse is
 /// moved aside (`index.json.corrupt-<timestamp>`) with a warning, and
 /// the cache starts empty: a damaged cache file costs cache hits, never the
-/// build.
+/// build. An index written in another format version is not damaged: the
+/// cache starts empty without a warning, and the next save replaces it.
 fn load_metadata(cache_file: &Path) -> CacheMetadata {
     let meta = match fs::symlink_metadata(cache_file) {
         Ok(meta) => meta,
@@ -249,10 +260,18 @@ fn load_metadata(cache_file: &Path) -> CacheMetadata {
     } else if meta.len() > MAX_CACHE_FILE_BYTES {
         format!("larger than {} bytes", MAX_CACHE_FILE_BYTES)
     } else {
-        match fs::read_to_string(cache_file)
-            .map_err(|e| e.to_string())
-            .and_then(|c| serde_json::from_str::<CacheMetadata>(&c).map_err(|e| e.to_string()))
-        {
+        match fs::read_to_string(cache_file).map_err(|e| e.to_string()).and_then(|c| {
+            match serde_json::from_str::<CacheIndexVersion>(&c) {
+                Ok(v) if v.version != CACHE_INDEX_VERSION => {
+                    crate::vendor::log::debug!(
+                        version = v.version,
+                        "Cache index has another format version; starting with an empty cache"
+                    );
+                    return Ok(CacheMetadata::new());
+                }
+                _ => serde_json::from_str::<CacheMetadata>(&c).map_err(|e| e.to_string()),
+            }
+        }) {
             Ok(metadata) => return metadata,
             Err(e) => e,
         }
@@ -276,7 +295,7 @@ fn load_metadata(cache_file: &Path) -> CacheMetadata {
     CacheMetadata::new()
 }
 
-/// Local cache store for target key metadata
+/// Local cache store for operation key metadata
 pub struct CacheStore {
     /// Path to the cache metadata file
     cache_file: Option<PathBuf>,
@@ -310,25 +329,25 @@ impl CacheStore {
         }
     }
     
-    /// Get a cache entry by target key (skips invalidated entries)
-    pub fn get(&self, target_key: &str) -> Option<CacheEntry> {
+    /// Get a cache entry by operation key (skips invalidated entries)
+    pub fn get(&self, operation_key: &str) -> Option<CacheEntry> {
         let metadata = self.memory.read().unwrap();
-        metadata.entries.get(target_key)
+        metadata.entries.get(operation_key)
             .filter(|e| e.invalidated_at.is_none())
             .cloned()
     }
     
     /// Get a cache entry including invalidated ones (for debugging)
-    pub fn get_including_invalid(&self, target_key: &str) -> Option<CacheEntry> {
+    pub fn get_including_invalid(&self, operation_key: &str) -> Option<CacheEntry> {
         let metadata = self.memory.read().unwrap();
-        metadata.entries.get(target_key).cloned()
+        metadata.entries.get(operation_key).cloned()
     }
     
     /// Store a cache entry
-    pub fn put(&self, target_key: &str, entry: CacheEntry) -> Result<(), String> {
+    pub fn put(&self, operation_key: &str, entry: CacheEntry) -> Result<(), String> {
         {
             let mut metadata = self.memory.write().unwrap();
-            metadata.entries.insert(target_key.to_string(), entry);
+            metadata.entries.insert(operation_key.to_string(), entry);
         }
         
         // Persist to disk if file-backed
@@ -336,10 +355,10 @@ impl CacheStore {
     }
     
     /// Remove a cache entry
-    pub fn remove(&self, target_key: &str) -> Result<Option<CacheEntry>, String> {
+    pub fn remove(&self, operation_key: &str) -> Result<Option<CacheEntry>, String> {
         let entry = {
             let mut metadata = self.memory.write().unwrap();
-            metadata.entries.remove(target_key)
+            metadata.entries.remove(operation_key)
         };
         
         self.save()?;
@@ -348,10 +367,10 @@ impl CacheStore {
     
     /// Mark a cache entry as invalid (soft delete for post-mortem debugging)
     /// Entry remains for TTL/LRU cleanup but won't be used for cache hits
-    pub fn mark_invalid(&self, target_key: &str, reason: &str) -> Result<(), String> {
+    pub fn mark_invalid(&self, operation_key: &str, reason: &str) -> Result<(), String> {
         {
             let mut metadata = self.memory.write().unwrap();
-            if let Some(entry) = metadata.entries.get_mut(target_key) {
+            if let Some(entry) = metadata.entries.get_mut(operation_key) {
                 entry.invalidated_at = Some(Utc::now());
                 entry.invalidation_reason = Some(reason.to_string());
             }
@@ -359,7 +378,7 @@ impl CacheStore {
         self.save()
     }
     
-    /// List all cached target keys
+    /// List all cached operation keys
     pub fn list_keys(&self) -> Vec<String> {
         let metadata = self.memory.read().unwrap();
         metadata.entries.keys().cloned().collect()
@@ -451,6 +470,17 @@ mod tests {
     }
 
     #[test]
+    fn index_of_another_version_starts_empty_without_moving_aside() {
+        let temp = TempDir::new().unwrap();
+        let old = r#"{"version":1,"entries":{"k":{"target_key":"k","created_at":"2024-01-01T00:00:00Z"}}}"#;
+        fs::write(temp.path().join("index.json"), old).unwrap();
+        let store = CacheStore::new(temp.path()).unwrap();
+        assert!(store.is_empty());
+        let names: Vec<_> = fs::read_dir(temp.path()).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("index.json")], "nothing moved aside");
+    }
+
+    #[test]
     fn entry_cap_drops_invalidated_then_oldest() {
         let mut entries = HashMap::new();
         for (i, key) in ["a", "b", "c"].iter().enumerate() {
@@ -465,7 +495,7 @@ mod tests {
     
     fn make_entry(key: &str) -> CacheEntry {
         CacheEntry {
-            target_key: key.to_string(),
+            operation_key: key.to_string(),
             content_hash: Some(format!("hash-{}", key)),
             parcel_ref: Some(format!("parcel://{}", key)),
             duration_ms: None,

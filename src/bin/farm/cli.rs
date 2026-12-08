@@ -96,11 +96,11 @@ pub(crate) struct Args {
     )]
     pub(crate) split_streams: bool,
 
-    /// Bypass the target cache (always re-execute even if inputs unchanged)
+    /// Bypass the operation cache (always re-execute even if inputs unchanged)
     #[arg(
         long,
         short = 'n',
-        help = "Bypass the target cache and always re-execute operations"
+        help = "Bypass the operation cache and always re-execute operations"
     )]
     pub(crate) no_cache: bool,
 
@@ -214,11 +214,11 @@ pub(crate) enum Commands {
         )]
         split_streams: bool,
 
-        /// Bypass the target cache (always re-execute even if inputs unchanged)
+        /// Bypass the operation cache (always re-execute even if inputs unchanged)
         #[arg(
             long,
             short = 'n',
-            help = "Bypass the target cache and always re-execute operations"
+            help = "Bypass the operation cache and always re-execute operations"
         )]
         no_cache: bool,
 
@@ -394,7 +394,7 @@ EXAMPLES:
         limit: usize,
     },
 
-    /// Manage target cache (without a subcommand: list the cache)
+    /// Manage operation cache (without a subcommand: list the cache)
     Cache {
         #[command(subcommand)]
         command: Option<CacheCommands>,

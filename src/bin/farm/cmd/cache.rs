@@ -6,16 +6,16 @@ use clap::Subcommand;
 
 #[derive(Subcommand, Clone)]
 pub(crate) enum CacheCommands {
-    /// List all cached targets
+    /// List all cached operations
     List {
-        /// Output format: short (default) or long (full target keys)
+        /// Output format: short (default) or long (full operation keys)
         #[arg(long, default_value = "short")]
         format: String,
     },
     
-    /// Show a cache entry by target key (prefix or full)
+    /// Show a cache entry by operation key (prefix or full)
     Show {
-        /// Target key prefix (e.g., '1e16b85d') or full key
+        /// Operation key prefix (e.g., '1e16b85d') or full key
         key: String,
     },
     
@@ -29,9 +29,9 @@ pub(crate) enum CacheCommands {
         yes: bool,
     },
     
-    /// Remove cache entries by target key or operation name
+    /// Remove cache entries by operation key or operation name
     Remove {
-        /// Target key prefix or full key (use `farm cache list` to see entries)
+        /// Operation key prefix or full key (use `farm cache list` to see entries)
         #[arg(conflicts_with = "operation")]
         key: Option<String>,
         
@@ -72,10 +72,10 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                 return Ok(());
             }
             
-            println!("📦 Cached targets ({} entries):", entries.len());
+            println!("📦 Cached operations ({} entries):", entries.len());
             println!();
             if !long_format {
-                println!("Use `farm cache list --format=long` to see full target keys");
+                println!("Use `farm cache list --format=long` to see full operation keys");
             }
             println!("IO: io = outputs cached, i- = no outputs, skipped while inputs are unchanged");
             println!("Use `farm cache show <key>` to view an entry, `farm cache remove <key>` to remove");
@@ -94,7 +94,7 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
             
             // Print header - key width depends on format
             let key_width = if long_format { 64 } else { 12 };
-            println!("{:<width$}   {:<20}   IO   {:>8}   {:>8}   STATUS", "TARGET KEY", "OPERATION", "AGE", "DURATION", width = key_width);
+            println!("{:<width$}   {:<20}   IO   {:>8}   {:>8}   STATUS", "OPERATION KEY", "OPERATION", "AGE", "DURATION", width = key_width);
             println!("{}   {}   --   {}   {}   {}", "-".repeat(key_width), "-".repeat(20), "-".repeat(8), "-".repeat(8), "-".repeat(10));
             
             for entry in entries {
@@ -118,10 +118,10 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                 
                 // Show short (12 char) or full key based on format
                 let display_key = if long_format {
-                    entry.target_key.clone()
+                    entry.operation_key.clone()
                 } else {
                     // Char-safe: the key comes from the index file.
-                    entry.target_key.chars().take(12).collect()
+                    entry.operation_key.chars().take(12).collect()
                 };
                 
                 // Status indicator
@@ -145,7 +145,7 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
             
             // Find entries matching the key prefix
             let matching: Vec<_> = entries.iter()
-                .filter(|e| e.target_key.starts_with(&key))
+                .filter(|e| e.operation_key.starts_with(&key))
                 .collect();
             
             match matching.len() {
@@ -162,7 +162,7 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                         println!("📦 Cache Entry");
                     }
                     println!();
-                    println!("Target Key:   {}", entry.target_key);
+                    println!("Operation Key:   {}", entry.operation_key);
                     
                     let op_info = match (&entry.stage_name, &entry.stage_variant) {
                         (Some(name), Some(variant)) if variant != "default" => format!("{}:{}", name, variant),
@@ -255,7 +255,7 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                             (Some(name), _) => name.clone(),
                             _ => "-".to_string(),
                         };
-                        println!("{}  {}", e.target_key, stage_info);
+                        println!("{}  {}", e.operation_key, stage_info);
                     }
                     return Err("Please provide a more specific key prefix".into());
                 }
@@ -373,7 +373,7 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                 }
                 
                 for entry in &by_op {
-                    store.remove(&entry.target_key)?;
+                    store.remove(&entry.operation_key)?;
                 }
                 println!("✅ Removed {} cache entr{} for operation '{}'",
                     by_op.len(),
@@ -381,7 +381,7 @@ pub(crate) fn handle_cache_command(command: CacheCommands) -> Result<(), Box<dyn
                     op_spec
                 );
             } else if let Some(key_prefix) = key {
-                // Remove by target key prefix
+                // Remove by operation key prefix
                 let keys = store.list_keys();
                 let matching: Vec<_> = keys.iter()
                     .filter(|k| k.starts_with(&key_prefix))

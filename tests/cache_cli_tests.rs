@@ -44,7 +44,7 @@ impl TestWorkspace {
     }
 
     /// Create a fake cache entry by writing directly to the cache file
-    fn create_cache_entry(&self, target_key: &str, content_hash: &str, stage_name: &str) {
+    fn create_cache_entry(&self, operation_key: &str, content_hash: &str, stage_name: &str) {
         // Cache index of the default context (no git, no FARM_CTX).
         let cache_dir = self.path().join(".farm/cache/_main");
         fs::create_dir_all(&cache_dir).expect("create cache dir");
@@ -55,19 +55,19 @@ impl TestWorkspace {
         let mut metadata: serde_json::Value = if cache_file.exists() {
             let content = fs::read_to_string(&cache_file).expect("read cache");
             serde_json::from_str(&content).unwrap_or_else(|_| serde_json::json!({
-                "version": 1,
+                "version": 2,
                 "entries": {}
             }))
         } else {
             serde_json::json!({
-                "version": 1,
+                "version": 2,
                 "entries": {}
             })
         };
         
         // Add the entry
-        metadata["entries"][target_key] = serde_json::json!({
-            "target_key": target_key,
+        metadata["entries"][operation_key] = serde_json::json!({
+            "operation_key": operation_key,
             "content_hash": content_hash,
             "parcel_ref": null,
             "stage_name": stage_name,
@@ -139,7 +139,7 @@ fn test_cache_without_subcommand_lists() {
     let bare = ws.run_farm(&["cache"]);
     assert!(bare.success, "farm cache should succeed: {}", bare.stderr);
     assert!(!bare.stdout.contains("Usage:"), "farm cache should list, not print help: {}", bare.stdout);
-    assert!(bare.stdout.contains("Cached targets") && bare.stdout.contains("build"),
+    assert!(bare.stdout.contains("Cached operations") && bare.stdout.contains("build"),
         "farm cache should print the list: {}", bare.stdout);
 }
 
@@ -148,13 +148,13 @@ fn test_cache_list_long_format() {
     let ws = TestWorkspace::new();
     ws.init_farm();
     
-    ws.create_cache_entry("k/target-key-123456789", "hash123", "mybuild");
+    ws.create_cache_entry("k/operation-key-123456789", "hash123", "mybuild");
 
     let result = ws.run_farm(&["cache", "list", "--format", "long"]);
     assert!(result.success, "cache list --format long should succeed: {}", result.stderr);
     
-    // long format should show full target keys
-    assert!(result.stdout.contains("target-key") || result.stdout.contains("mybuild"),
+    // long format should show full operation keys
+    assert!(result.stdout.contains("operation-key") || result.stdout.contains("mybuild"),
         "Expected detailed entry in output: {}", result.stdout);
 }
 

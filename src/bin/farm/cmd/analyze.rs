@@ -29,10 +29,12 @@ pub(crate) fn handle_analyze_run(
     let content = std::fs::read_to_string(&args.farmfile)?;
     let plan = crate::cmd::farmfile::parse_farmfile(&args.farmfile, &content)?;
     
-    // Find the goal operation
+    // Find the goal operation: a `[goal]` entry maps the goal to its
+    // operation, as in a normal run; otherwise the goal is an operation label.
+    let label = plan.goals.get(goal).unwrap_or(goal);
     let operation = plan.operations
         .iter()
-        .find(|op| op.label == *goal)
+        .find(|op| op.label == *label)
         .ok_or(format!("Goal '{}' not found in Farmfile", goal))?;
     
     // Determine what patterns to track
