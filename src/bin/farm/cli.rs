@@ -164,21 +164,21 @@ pub(crate) enum Commands {
         target: Option<String>,
 
         /// Farmfile describing the operations and dependencies
+        // No default here: an unset value falls back to the one given
+        // before the subcommand (`farm -f X run goal`), see `pick_farmfile`.
         #[arg(
             long,
             short = 'f',
-            default_value = "Farmfile",
-            help = "Path to the Farm operation file (env: FARM_FARMFILE)"
+            help = "Path to the Farm operation file [default: Farmfile] (env: FARM_FARMFILE)"
         )]
-        farmfile: PathBuf,
+        farmfile: Option<PathBuf>,
 
         /// the variant to use on the execution
         #[arg(
             long,
-            default_value = "default",
-            help = "The variant to use for execution"
+            help = "The variant to use for execution [default: default]"
         )]
-        variant: String,
+        variant: Option<String>,
 
         /// Farm runtime directory
         #[arg(
@@ -204,10 +204,9 @@ pub(crate) enum Commands {
         /// Control where logs are written
         #[arg(
             long,
-            default_value = "file",
             help = "Where to write logs: 'file' (combined, default), 'file-split' (separate stdout/stderr), 'stdout', or 'none'"
         )]
-        log_output: String,
+        log_output: Option<String>,
 
         /// Run only the specified goal without its dependencies
         #[arg(
@@ -279,13 +278,14 @@ pub(crate) enum Commands {
     /// Parse and display the operation plan without executing
     Plan {
         /// Farmfile describing the operations and dependencies
+        // No default here: an unset value falls back to the one given
+        // before the subcommand (`farm -f X run goal`), see `pick_farmfile`.
         #[arg(
             long,
             short = 'f',
-            default_value = "Farmfile",
-            help = "Path to the Farm operation file (env: FARM_FARMFILE)"
+            help = "Path to the Farm operation file [default: Farmfile] (env: FARM_FARMFILE)"
         )]
-        farmfile: PathBuf,
+        farmfile: Option<PathBuf>,
 
         /// Filter operations by variant
         #[arg(
@@ -413,13 +413,14 @@ EXAMPLES:
     /// List the Farmfile's targets and which of them this host can build
     Targets {
         /// Farmfile describing the operations and dependencies
+        // No default here: an unset value falls back to the one given
+        // before the subcommand (`farm -f X run goal`), see `pick_farmfile`.
         #[arg(
             long,
             short = 'f',
-            default_value = "Farmfile",
-            help = "Path to the Farm operation file (env: FARM_FARMFILE)"
+            help = "Path to the Farm operation file [default: Farmfile] (env: FARM_FARMFILE)"
         )]
-        farmfile: PathBuf,
+        farmfile: Option<PathBuf>,
     },
 
     /// Show version information and banner
@@ -439,6 +440,38 @@ Setup (completions stay current: the script calls back into farm on <TAB>):
     },
 }
 
+
+/// Options given before the subcommand, e.g. `farm -f Farmfile.test run
+/// deploy`. They apply to `run`, `plan` and `targets` unless the
+/// subcommand repeats them (`farm run -f X deploy`), which wins.
+///
+/// Only values typed on the command line count; the top-level defaults
+/// must not override what the subcommand would pick by itself.
+pub(crate) struct TopLevel {
+    pub(crate) farmfile: Option<PathBuf>,
+    pub(crate) variant: Option<String>,
+    pub(crate) log_output: Option<String>,
+}
+
+impl TopLevel {
+    pub(crate) fn from_matches(matches: &clap::ArgMatches, args: &Args) -> Self {
+        let given = |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+        Self {
+            farmfile: given("farmfile").then(|| args.farmfile.clone()),
+            variant: given("variant").then(|| args.variant.clone()),
+            log_output: given("log_output").then(|| args.log_output.clone()),
+        }
+    }
+}
+
+/// The Farmfile for a subcommand: its own `-f`, else the one given
+/// before it, else `FARM_FARMFILE` and the default names.
+pub(crate) fn pick_farmfile(sub: Option<PathBuf>, top: Option<PathBuf>) -> PathBuf {
+    match sub.or(top) {
+        Some(path) => resolve_farmfile(path, true),
+        None => resolve_farmfile(PathBuf::from("Farmfile"), false),
+    }
+}
 
 /// Helper function to resolve Farmfile path with precedence:
 ///     CLI arg > env var > `Farmfile` > `farmfile`

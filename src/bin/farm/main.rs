@@ -2,14 +2,12 @@
 
 //! Farm - Build operations runner
 
-use std::path::Path;
-use clap::Parser;
 use farm::vendor::log::info;
 
 mod cli;
 mod cmd;
 
-use crate::cli::{Args, Commands, resolve_farmfile};
+use crate::cli::{Args, Commands, TopLevel, pick_farmfile};
 use crate::cmd::cache::{CacheCommands, handle_cache_command};
 use crate::cmd::ctx::handle_ctx_command;
 use crate::cmd::log::handle_log_command;
@@ -116,7 +114,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let dotenv_report = load_dotenv();
     
     // 2. Parse CLI arguments
-    let args = Args::parse();
+    let matches = <Args as clap::CommandFactory>::command().get_matches();
+    let args = <Args as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    let top = TopLevel::from_matches(&matches, &args);
     crate::cmd::farmfile::set_strict(args.strict);
     
     // 3. Initialize logging
@@ -154,24 +154,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     match args.command {
         Some(Commands::Run { goal, target, farmfile, variant, farm_dir, build_id, silent, log_output, only, split_streams, no_cache, analyze, track_workspace, track_paths, track_excludes, keep_snapshots, non_interactive }) => {
-            // For subcommands, we can't easily detect if arg was explicitly set via clap
-            // So we use a heuristic: if Farmfile != default, it was likely explicitly set
-            let explicitly_set = farmfile != Path::new("Farmfile");
-            let farmfile = resolve_farmfile(farmfile, explicitly_set);
-            
+            // The subcommand's own options win; options given before
+            // `run` (`farm -f X run goal`) fill in the rest.
+            let farmfile = pick_farmfile(farmfile, top.farmfile);
+
             let run_args = Args {
                 farmfile,
-                variant,
+                variant: variant.or(top.variant).unwrap_or_else(|| "default".to_string()),
                 goal: Some(goal),
-                target,
-                farm_dir,
-                build_id,
-                silent,
-                log_output,
-                only,
-                split_streams,
-                no_cache,
-                non_interactive,
+                target: target.or(args.target),
+                farm_dir: farm_dir.or(args.farm_dir),
+                build_id: build_id.or(args.build_id),
+                silent: silent || args.silent,
+                log_output: log_output.or(top.log_output).unwrap_or_else(|| "file".to_string()),
+                only: only || args.only,
+                split_streams: split_streams || args.split_streams,
+                no_cache: no_cache || args.no_cache,
+                non_interactive: non_interactive || args.non_interactive,
                 verbose: args.verbose,
                 strict: args.strict,
                 goals_only: args.goals_only,
@@ -186,17 +185,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     println!("ℹ️  Analyze mode implies --no-cache (need actual execution to track changes)");
                     analyze_args.no_cache = true;
                 }
-                return handle_analyze_run(analyze_args, track_workspace, track_paths, track_excludes, !non_interactive, keep_snapshots);
+                let pause = !analyze_args.non_interactive;
+                return handle_analyze_run(analyze_args, track_workspace, track_paths, track_excludes, pause, keep_snapshots);
             }
             
             handle_execute_command(run_args)
         }
         Some(Commands::Plan { farmfile, variant, format, verbose }) => {
-            // Same heuristic for plan subcommand
-            let explicitly_set = farmfile != Path::new("Farmfile");
-            let farmfile = resolve_farmfile(farmfile, explicitly_set);
-            
-            handle_plan_command(farmfile, variant, format, verbose)
+            let farmfile = pick_farmfile(farmfile, top.farmfile);
+            handle_plan_command(farmfile, variant.or(top.variant), format, verbose)
         }
         Some(Commands::Ctx { command }) => {
             match command {
@@ -233,8 +230,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             crate::cmd::completion::handle_completions_command(&shell)
         }
         Some(Commands::Targets { farmfile }) => {
-            let explicitly_set = farmfile != Path::new("Farmfile");
-            let farmfile = resolve_farmfile(farmfile, explicitly_set);
+            let farmfile = pick_farmfile(farmfile, top.farmfile);
             crate::cmd::targets::handle_targets_command(farmfile)
         }
         Some(Commands::Version) => {
@@ -248,9 +244,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => {
             // No subcommand: default to `plan` (like running `farm plan`)
-            let explicitly_set = args.farmfile != Path::new("Farmfile");
-            let farmfile = resolve_farmfile(args.farmfile, explicitly_set);
-            handle_plan_command(farmfile, None, "tree".to_string(), false)
+            let farmfile = pick_farmfile(None, top.farmfile);
+            handle_plan_command(farmfile, top.variant, "tree".to_string(), false)
         }
     }
 }
