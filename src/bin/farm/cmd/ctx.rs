@@ -314,12 +314,14 @@ pub(crate) fn handle_ctx_command(command: CtxCommands) -> Result<(), Box<dyn std
                     println!("set -gx FARM_CTX {}", fish_quote(&ctx_name));
                     println!("set -gx FARM_CTX_DIR {}", fish_quote(&ctx.ctx_dir.display().to_string()));
                     println!("set -gx FARM_MNT_DIR {}", fish_quote(&ctx.mnt_dir.display().to_string()));
+                    println!("set -gx FARM_WORKSPACE {}", fish_quote(&workspace.display().to_string()));
                 }
                 "json" => {
                     let vars = serde_json::json!({
                         "FARM_CTX": ctx_name,
                         "FARM_CTX_DIR": ctx.ctx_dir.display().to_string(),
                         "FARM_MNT_DIR": ctx.mnt_dir.display().to_string(),
+                        "FARM_WORKSPACE": workspace.display().to_string(),
                     });
                     println!("{}", serde_json::to_string_pretty(&vars)?);
                 }
@@ -328,6 +330,7 @@ pub(crate) fn handle_ctx_command(command: CtxCommands) -> Result<(), Box<dyn std
                     println!("export FARM_CTX={}", sh_quote(&ctx_name));
                     println!("export FARM_CTX_DIR={}", sh_quote(&ctx.ctx_dir.display().to_string()));
                     println!("export FARM_MNT_DIR={}", sh_quote(&ctx.mnt_dir.display().to_string()));
+                    println!("export FARM_WORKSPACE={}", sh_quote(&workspace.display().to_string()));
                 }
             }
         }

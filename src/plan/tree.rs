@@ -28,7 +28,7 @@ use colored::*;
 use super::Plan;
 
 /// Explains the flags, printed above the tree.
-const LEGEND: &str = "flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), * expanded above\n";
+const LEGEND: &str = "flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), e effect (ep = with probe), * expanded above\n";
 
 /// One printed line, before alignment.
 struct Row {
@@ -62,7 +62,7 @@ impl Row {
 
 impl Plan {
     /// Operations nothing depends on, in Farmfile order.
-    fn top_level(&self) -> Vec<&str> {
+    pub(super) fn top_level(&self) -> Vec<&str> {
         let depended_on: HashSet<&str> =
             self.stages.iter().flat_map(|s| s.depends.iter().map(String::as_str)).collect();
         self.stages
@@ -105,10 +105,13 @@ impl Plan {
             is_goal: goal.is_some(),
             operation: goal.filter(|g| g.as_str() != label).map(|_| label.to_string()),
             flags: {
-                let io = match stage.map(|s| (!s.inputs.is_empty(), !s.outputs.is_empty())) {
-                    Some((true, true)) => "io",
-                    Some((true, false)) => "i-",
-                    Some((false, true)) => "-o",
+                // Effects are never cached, so their io flags would mislead.
+                let io = match stage.map(|s| (s.effect, s.probe.is_some(), !s.inputs.is_empty(), !s.outputs.is_empty())) {
+                    Some((true, true, ..)) => "ep",
+                    Some((true, false, ..)) => "e",
+                    Some((_, _, true, true)) => "io",
+                    Some((_, _, true, false)) => "i-",
+                    Some((_, _, false, true)) => "-o",
                     _ => "",
                 };
                 format!("{io}{}", if seen { "*" } else { "" })
@@ -225,7 +228,7 @@ mod tests {
             &[("audit", "audit"), ("all", "build-all"), ("windows", "build-windows"), ("linux", "build-linux")],
         );
         let expected = "\
-flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), * expanded above
+flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), e effect (ep = with probe), * expanded above
 
 all        -> build-all      # Everything
 ├─ audit                     # Check deps
@@ -251,7 +254,7 @@ clean i-
             &[],
         );
         let expected = "\
-flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), * expanded above
+flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), e effect (ep = with probe), * expanded above
 
 deploy
 ├─ package
@@ -270,7 +273,7 @@ deploy
         let plan = plan(vec![build, stage("test", &["build"], None)], &[]);
         let out = plan.render_tree(true, false);
         let expected = "\
-flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), * expanded above
+flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), e effect (ep = with probe), * expanded above
 
 test
 └─ build  # Build

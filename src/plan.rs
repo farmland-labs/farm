@@ -6,17 +6,45 @@
 //! Could use something like petgraph crate for dependency resolution
 //! Validates that there are no circular dependencies
 
+mod hints;
+mod shared;
 mod tree;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use petgraph::graph::DiGraph;
 use crate::vendor::parse::{CacheConfig, TargetDecl};
+pub use hints::no_input_hint;
+pub use shared::SharedEffect;
 pub use crate::{env::CapturedEnv, stage::Stage, task::{Task as RuntimeTask, Exec}};
 
 pub type Variant = String;
 pub type Label = String;
 pub type Tag = String;
 pub type Shell = String;
+
+/// The task that runs `command` (a `work:` line or block, or a `probe:`).
+pub fn shell_exec(command: &str) -> Exec {
+    // Run shell commands through a shell to support variable expansion
+    // On Unix: /bin/sh -c "command"
+    // On Windows: cmd /C "command"
+    //
+    // Multi-line scripts (bare `work:` blocks) run with `-e` so a
+    // failing line fails the operation instead of being silently
+    // followed by the next line (Makefile-recipe semantics).
+    // TODO: Windows `cmd /C` does not run multi-line scripts; needs a
+    //       temp .cmd file or PowerShell for multi-line `work:` blocks.
+    #[cfg(unix)]
+    let args = if command.contains('\n') {
+        vec!["/bin/sh", "-e", "-c", command]
+    } else {
+        vec!["/bin/sh", "-c", command]
+    };
+    #[cfg(windows)]
+    let args = vec!["cmd", "/C", command];
+
+    Exec::from(args)
+}
 
 
 #[derive(Debug)]
@@ -83,31 +111,16 @@ impl Plan {
             stage.outputs = parsed_operation.outputs;
             stage.declared_env = parsed_operation.declared_env;
             stage.requires_host = parsed_operation.requires_host;
+            stage.effect = parsed_operation.effect;
+            if let Some(probe) = &parsed_operation.probe {
+                stage.probe = Some(Arc::new(Box::new(shell_exec(probe))));
+            }
             
             // Convert tasks
             for parsed_task in parsed_operation.tasks {
                 match parsed_task {
                     crate::parser::ParsedTask::Shell(shell_task) => {
-                        // Run shell commands through a shell to support variable expansion
-                        // On Unix: /bin/sh -c "command"
-                        // On Windows: cmd /C "command"
-                        //
-                        // Multi-line scripts (bare `work:` blocks) run with `-e` so a
-                        // failing line fails the operation instead of being silently
-                        // followed by the next line (Makefile-recipe semantics).
-                        // TODO: Windows `cmd /C` does not run multi-line scripts; needs a
-                        //       temp .cmd file or PowerShell for multi-line `work:` blocks.
-                        #[cfg(unix)]
-                        let args = if shell_task.command.contains('\n') {
-                            vec!["/bin/sh", "-e", "-c", &shell_task.command]
-                        } else {
-                            vec!["/bin/sh", "-c", &shell_task.command]
-                        };
-                        #[cfg(windows)]
-                        let args = vec!["cmd", "/C", &shell_task.command];
-                        
-                        let exec = Exec::from(args);
-                        stage.add_task(exec);
+                        stage.add_task(shell_exec(&shell_task.command));
                     }
                 }
             }

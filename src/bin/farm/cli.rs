@@ -143,6 +143,17 @@ pub(crate) struct Args {
     )]
     pub(crate) goals_only: bool,
 
+    /// Refuse every effect in the run, even a requested or satisfied one.
+    #[arg(
+        long,
+        global = true,
+        env = "FARM_NO_EFFECTS",
+        // `FARM_NO_EFFECTS=1|true|yes|on` enables, `0|false|no|off` or empty disables
+        value_parser = clap::builder::FalseyValueParser::new(),
+        help = "Refuse every effect (deploy, publish) in the run (env: FARM_NO_EFFECTS)"
+    )]
+    pub(crate) no_effects: bool,
+
     #[command(subcommand)]
     pub(crate) command: Option<Commands>,
 }

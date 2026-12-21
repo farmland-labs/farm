@@ -85,6 +85,7 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
             } else {
                 println!("{}", runtime_plan.pretty_print_graph_colored(use_colors));
             }
+            print_shared_effects(&runtime_plan);
         }
         "list" => {
             let variants_str = if plan.variants.is_empty() { 
@@ -136,8 +137,16 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
                 if let Some(pattern) = &stage.requires_host {
                     println!("     requires host: {}", pattern);
                 }
+                if stage.effect {
+                    // `farm run` skips it when it is already done
+                    match &stage.probe {
+                        Some(probe) => println!("     effect, probe: {}", probe.lines().next().unwrap_or_default()),
+                        None => println!("     effect"),
+                    }
+                }
                 println!();
             }
+            print_shared_effects(&runtime_plan);
         }
         "dot" => {
             use petgraph::dot::{Dot, Config};
@@ -154,6 +163,17 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
     }
     
     Ok(())
+}
+
+/// Hints for effects without `input:` (farm ADR 0002 §7) and effects
+/// several goals pull in (§8).
+fn print_shared_effects(plan: &farm::plan::Plan) {
+    for label in plan.effects_without_input() {
+        println!("⚠️  {}", farm::plan::no_input_hint(label));
+    }
+    for shared in plan.shared_effects() {
+        println!("⚠️  {}", shared.hint());
+    }
 }
 
 /// `farm plan --format structure`: names only, see [`crate::cmd::structure`].

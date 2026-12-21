@@ -132,7 +132,8 @@ farm run build --only
 farm run build --verbose
 
 # View the build plan: each goal with what it runs first, and cache flags
-# (`io` = cached, `i-` = runs when inputs change, otherwise always runs)
+# (`io` = cached, `i-` = runs when inputs change, otherwise always runs,
+# `e`/`ep` = effect, without/with probe)
 farm plan
 
 # View plan in DOT format for visualization
@@ -235,6 +236,81 @@ platform, so each target's files get their own path:
 in a pattern is an error.
 
 Farmfile comments (`//`, `#`) are whole-line only.
+
+### <a id="effects"></a>Effects: deploy, publish
+
+An operation that changes the world outside the workspace is declared as an
+**effect** with `[effect.name]` (there is no short form). Effects are never
+cached. Instead:
+
+- An effect that is **done** is skipped, whether it is requested directly
+  (`farm run deploy`) or pulled in as a dependency (`farm run postflight`
+  with `postflight` `after: deploy`). It counts as done when this farm
+  context ran it before for the same key (a **record**, like a cache hit),
+  or when its **probe** says so. `--no-cache` ignores records and runs it
+  anyway, e.g. after a rollback done outside farm.
+
+```ini
+[effect.deploy]
+after: b
+input: b.guard              # the effect's key: deploying other inputs is a new deploy
+env: DEPLOY_ENV             # staging and prod are different keys
+work: ./deploy.sh
+probe: ./deployed-version.sh   # optional: exit 0 = deployed, 1 = not
+
+[.postflight]
+after: deploy               # the chain stays intact
+work: ./smoke.sh
+```
+
+`farm run deploy` followed by `farm run postflight` deploys once. If
+`b.guard` changed in between, or this machine never deployed (a fresh
+checkout, another build agent) or a provided probe function says no, the deploy is not done, so `farm run postflight` deploys first and then runs the smoke test.
+A run never fails just because an effect has not run yet.
+
+| Effect | What farm does |
+|---|---|
+| done (record or probe) | skips it |
+| not done | runs it |
+| `--no-effects` / `FARM_NO_EFFECTS=1` | refuses every effect, even a requested one |
+
+**Parallel runs.** When several goals pull in the same effect, running them
+at the same time (for example as parallel pipeline stages) can run the
+effect twice at once. Separate farm runs cannot synchronize that, so farm
+only warns: `farm plan`, and `farm run` when not at a terminal, print a hint
+naming the goals. Make
+such an effect safe to run concurrently (a lock, idempotent steps), or run
+it once before the goals that need it.
+
+Records live in `.farm/effects/` (farm writes `.farm/.gitignore` so they are
+never committed). A record is removed before its effect runs and written only
+on success, so a failed or cancelled deploy runs again next time. Concurrent
+runs in one workspace share the records under a file lock; runs in other
+checkouts or on other machines are not seen. farm keeps dependencies and
+effects in order, it is not a distributed state manager: effects that can run
+from several places at once must be idempotent or guard themselves, and a
+probe is how farm sees their result.
+
+**Probes** reconcile against the real state, like a Terraform plan: with a
+probe, even `farm run deploy` only deploys when the probe says the system is
+not in the expected state, and after deploying farm runs the probe again and
+fails the effect if it still says no. The probe gets `FARM_EFFECT` (the
+label) and `FARM_EFFECT_KEY` (the key) and must be read-only. Exit `0` means
+satisfied, `1` not satisfied, anything else fails the run. A probe is also
+the only way an effect done on another machine, or by hand, counts as done:
+records belong to one workspace (shared by its farm contexts) and are never
+imported.
+
+`--no-cache` ignores records but still runs probes, so an effect without a
+probe runs again. Files a deploy script reads by itself (a sourced env file)
+belong in `input:`, so a change to them changes the key. The key also
+covers the effect's `work:`, `probe:`, `after:`, `env:` values and the
+`[env]` globals, so changing any of them redeploys; `output:`, `help:`,
+comments and other operations do not. An effect without `input:` runs
+only when its definition changes, and farm warns about it. `--no-effects`
+guards against **accidents** (a verify job that would deploy), not a
+security boundary: `work:` runs arbitrary code either way. See
+[ADR 0002](docs/adr/0002-effect-operations.md).
 
 ### <a id="targets"></a>Targets and hosts
 
@@ -512,7 +588,10 @@ farm ctx run list              # list runs in the workspace
 eval "$(farm ctx env)"         # export this context's FARM_* vars into your shell
 ```
 
-`farm ctx env [name]` supports `--format export|json|fish`. Run
+`farm ctx env [name]` prints `FARM_CTX`, `FARM_CTX_DIR`, `FARM_MNT_DIR` and
+`FARM_WORKSPACE` (the same workspace path operations get), and supports
+`--format export|json|fish`. An exported `FARM_WORKSPACE` pins farm to that
+workspace until it is unset. Run
 `farm ctx --help` (and `farm ctx branch --help`, `farm ctx run --help`) for the
 full surface.
 
@@ -527,6 +606,7 @@ farm reads these from the environment:
 | `FARM_CTX` | Active context name |
 | `FARM_VARIANT` / `FARM_GOAL` | Default variant / goal |
 | `FARM_STRICT` | `1`/`true`/`yes`: same as `--strict` (fail on unrecognised Farmfile content) |
+| `FARM_NO_EFFECTS` | `1`/`true`/`yes`: same as `--no-effects` (refuse every [effect](#effects)) |
 | `NO_COLOR` | Disable colored output (e.g. the `farm version` banner) |
 | `RUST_LOG` | Logging level (e.g. `farm=debug`, `farm::cache=debug`) |
 
@@ -570,6 +650,7 @@ for input gets EOF and fails fast rather than hanging.
 | `-n, --no-cache` | Bypass cache, always re-execute |
 | `--verbose` | Enable debug-level logging |
 | `--strict` | Fail on unrecognised Farmfile content instead of warning (see [Compatibility](#farmfile-compatibility)) |
+| `--no-effects` | Refuse every [effect](#effects) in the run (env: `FARM_NO_EFFECTS`) |
 | `-V, --version` | Print version (rustc-style) |
 | `--only, -1` | Run only the goal, skip dependencies |
 | `--no-cache, -n` | Bypass cache, always re-execute |

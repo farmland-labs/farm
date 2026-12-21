@@ -147,6 +147,11 @@ pub struct OperationManifest {
     /// same Farmfile-declared work.
     #[serde(default)]
     pub work_hash: String,
+    /// What happened to an effect (farm ADR 0002): `ran`,
+    /// `satisfied_by_record`, `satisfied_by_probe` or `refused`. Absent for
+    /// ordinary operations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<crate::effect::EffectResult>,
 }
 
 /// Manifest entry for a single executed task
@@ -170,7 +175,9 @@ impl ReplayManifest {
     ///
     /// v4 stores `environment` values as `sha256:<hex>` digests instead of
     /// plain values.
-    pub const SCHEMA_VERSION: u32 = 5;
+    ///
+    /// v6 adds `effect` to operations (farm ADR 0002), with `#[serde(default)]`.
+    pub const SCHEMA_VERSION: u32 = 6;
 
     /// Create the run-start stub, recording only what is known before any work
     /// happens. Rewritten in full by [`ReplayManifest::from_execution`] when the
@@ -380,6 +387,7 @@ impl OperationManifest {
             cache_hit: result.cache_hit,
             cache_key: result.cache_key.clone(),
             work_hash: result.work_hash.clone(),
+            effect: result.effect,
         }
     }
 }
@@ -511,6 +519,7 @@ mod tests {
                     cache_hit: false,
                     cache_key: None,
                     work_hash: String::new(),
+                    effect: None,
                 },
             ],
             environment: BTreeMap::from([
@@ -561,6 +570,7 @@ mod tests {
                     cache_hit: false,
                     cache_key: None,
                     work_hash: String::new(),
+                    effect: None,
                 },
                 OperationManifest {
                     label: "integration".to_string(),
@@ -572,6 +582,7 @@ mod tests {
                     cache_hit: false,
                     cache_key: None,
                     work_hash: String::new(),
+                    effect: None,
                 },
             ],
             environment: BTreeMap::new(),

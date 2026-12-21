@@ -37,8 +37,13 @@ pub enum DependencyWarning {
         upstream_stage: String,
         downstream_stage: String,
     },
-    /// Downstream has no input declared (always runs, uncacheable)
+    /// Downstream has no input declared (always runs; not reported for effects)
     NoInputDeclared {
+        stage: String,
+    },
+    /// An effect has no input declared: it runs once per definition
+    /// (farm ADR 0002 §7).
+    EffectNoInput {
         stage: String,
     },
 }
@@ -69,11 +74,12 @@ impl DependencyWarning {
             }
             DependencyWarning::NoInputDeclared { stage } => {
                 format!(
-                    "Stage '{}' has no input declared.\n    \
-                     This stage is uncacheable and will always execute.",
+                    "Stage '{}' has no input declared, so it always runs.\n    \
+                     If it changes something outside the workspace (deploy, publish), declare it as [effect.…].",
                     stage
                 )
             }
+            DependencyWarning::EffectNoInput { stage } => crate::plan::no_input_hint(stage),
         }
     }
 }
@@ -91,17 +97,7 @@ pub fn check_dependency_declarations(plan: &Plan, stages: &[String]) -> Dependen
     
     // Create a synthetic "root" operation only if not explicitly defined in Farmfile
     // Users can define root explicitly with `[operation]` (no label = root)
-    let synthetic_root_op = crate::vendor::parse::Operation {
-        label: "root".to_string(),
-        tasks: vec![],
-        depends: vec![],
-        help: None,
-        inputs: vec![],
-        outputs: vec![],
-        declared_env: std::collections::HashMap::new(),
-        requires_host: None,
-        plugin_metadata: std::collections::HashMap::new(),
-    };
+    let synthetic_root_op = crate::vendor::parse::Operation::new("root");
     
     // For each consecutive pair of stages in the check list
     for window in stages.windows(2) {
@@ -135,9 +131,14 @@ pub fn check_dependency_declarations(plan: &Plan, stages: &[String]) -> Dependen
             ));
         }
         
-        // Check for missing input declaration
-        if downstream.inputs.is_empty() {
+        // Check for missing input declaration. An effect's inputs form its
+        // key (farm ADR 0002): without them it runs once per definition.
+        if downstream.inputs.is_empty() && !downstream.effect {
             warnings.push(DependencyWarning::NoInputDeclared {
+                stage: downstream_label.clone(),
+            });
+        } else if downstream.inputs.is_empty() {
+            warnings.push(DependencyWarning::EffectNoInput {
                 stage: downstream_label.clone(),
             });
         }
@@ -155,6 +156,12 @@ pub fn check_dependency_declarations(plan: &Plan, stages: &[String]) -> Dependen
             continue;
         }
         
+        // For an effect, inputs form the key, not a cache: do not suggest
+        // adding upstream outputs to them.
+        if downstream.effect {
+            continue;
+        }
+
         // Check if downstream inputs include upstream outputs
         let downstream_inputs: HashSet<&str> = downstream.inputs.iter().map(|s| s.as_str()).collect();
         let missing: Vec<String> = upstream.outputs

@@ -3,7 +3,7 @@
 use std::{convert::From, ffi::OsString, collections::HashMap};
 
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CapturedEnv {
   // pub captured: Vec<(OsString, OsString)>,
   pub map: HashMap<OsString, OsString>,

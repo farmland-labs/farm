@@ -25,6 +25,28 @@ use crate::retention::{self, RetentionPolicy};
 use crate::work_hash::compute_work_hash;
 use crate::write_farm_notice;
 use crate::vendor::parse::{CacheConfig, EnvValue};
+use crate::effect::{EffectPolicy, EffectResult, RecordStore};
+
+mod effect;
+
+/// How to run a plan, beyond goal, variant and platform.
+#[derive(Debug, Clone, Default)]
+pub struct RunOptions<'a> {
+    /// Suppress task output on stdout.
+    pub silent: bool,
+    /// Where logs go: `file`, `file-split`, `stdout` or `none`.
+    pub log_output: &'a str,
+    /// Run only the goal, without its dependencies (`--only`).
+    pub skip_deps: bool,
+    pub split_streams: bool,
+    /// `--no-cache`: no cache lookups, effect records ignored.
+    pub no_cache: bool,
+    /// Interactive (PTY) execution on a terminal.
+    pub interactive: bool,
+    pub build_id: Option<&'a str>,
+    /// `--no-effects` / `FARM_NO_EFFECTS` (farm ADR 0002).
+    pub effects: EffectPolicy,
+}
 
 /// Execution context for a build run
 pub struct ExecutionContext {
@@ -47,6 +69,16 @@ pub struct ExecutionContext {
     /// Global environment variables from the `[env]` section, injected into
     /// every operation's command environment.
     pub globals: HashMap<String, String>,
+    /// The run's effect policy.
+    pub effects: EffectPolicy,
+    /// Hints for effects several goals pull in, by effect label (see
+    /// [`Plan::shared_effects`]); shown when such an effect runs.
+    pub shared_effects: HashMap<String, String>,
+    /// `--no-cache`: effect records are ignored (probes still count).
+    pub no_cache: bool,
+    /// This workspace's effect records, opened on first use.
+    pub records: Option<RecordStore>,
+    pub build_id: String,
 }
 
 /// Result of executing a single stage
@@ -64,6 +96,8 @@ pub struct StageResult {
     /// 6-hex-char operation identity hash. Computed from the
     /// Farmfile-declared shape; stable across runs.
     pub work_hash: String,
+    /// What happened to an effect; `None` for ordinary operations.
+    pub effect: Option<EffectResult>,
 }
 
 /// Result of executing a single task
@@ -111,9 +145,8 @@ impl Executor {
 
     /// Execute a plan for a specific goal, variant and target platform.
     /// `platform` comes from [`crate::target::select`].
-    // TODO: bundle the run options into a struct; the list keeps growing.
-    #[allow(clippy::too_many_arguments)]
-    pub fn execute_plan(&self, plan: &Plan, goal: &str, variant: &str, platform: &BuildPlatform, silent: bool, log_output: &str, skip_deps: bool, split_streams: bool, no_cache: bool, interactive: bool, build_id: Option<&str>) -> Result<ExecutionResult, String> {
+    pub fn execute_plan(&self, plan: &Plan, goal: &str, variant: &str, platform: &BuildPlatform, opts: &RunOptions<'_>) -> Result<ExecutionResult, String> {
+        let RunOptions { silent, log_output, skip_deps, split_streams, no_cache, interactive, build_id, effects } = *opts;
         let start_time = SystemTime::now();
         // From here on SIGINT/SIGTERM/SIGHUP stop the running operation and
         // the run ends as `cancelled` instead of killing farm outright.
@@ -137,6 +170,9 @@ impl Executor {
         // written there (an earlier build in a reused workspace may have
         // planted the links).
         crate::farm_dir::check(&farm_dir).map_err(|e| e.to_string())?;
+        if let Err(e) = crate::farm_dir::ignore_in_git(&farm_dir) {
+            warn!(error = %e, "Failed to write .farm/.gitignore");
+        }
         
         // Write notice file explaining the directory is internal
         write_farm_notice(&farm_dir);
@@ -218,6 +254,11 @@ impl Executor {
             cache,
             cache_config: plan.cache.clone(),
             globals: plan.globals.clone(),
+            effects,
+            shared_effects: plan.shared_effects().into_iter().map(|s| (s.effect.clone(), s.hint())).collect(),
+            no_cache,
+            records: None,
+            build_id: effective_build_id.clone(),
         };
 
         info_icon!("🎬", goal = %goal, variant = %variant, target = %platform.target, host = %platform.host, skip_deps = %skip_deps, "Starting execution");
@@ -432,6 +473,27 @@ impl Executor {
         merged
     }
 
+    /// The environment of a stage's tasks (and an effect's probe).
+    fn stage_env(&self, exec_ctx: &ExecutionContext) -> CapturedEnv {
+        // Create task execution context with farm environment variables.
+        let mut env = CapturedEnv::new();
+        // Inject `[env]` globals after the ambient environment (so they
+        // override the caller's shell) but before the reserved FARM_* vars
+        // below (so those always win).
+        for (key, value) in &exec_ctx.globals {
+            env.map.insert(key.clone().into(), value.clone().into());
+        }
+        env.map.insert("FARM_VARIANT".into(), exec_ctx.variant.clone().into());
+        env.map.insert("FARM_GOAL".into(), exec_ctx.goal.clone().into());
+        for (key, value) in exec_ctx.platform.env() {
+            env.map.insert(key.into(), value.into());
+        }
+        env.map.insert("FARM_WORKSPACE".into(), exec_ctx.workspace.to_string_lossy().to_string().into());
+        env.map.insert("FARM_DIR".into(), exec_ctx.farm_dir.to_string_lossy().to_string().into());
+        env.map.insert("FARM_LOG_DIR".into(), exec_ctx.logger.log_dir().to_string_lossy().to_string().into());
+        env
+    }
+
     /// Execute a single stage
     fn execute_stage(&self, stage: &Stage, exec_ctx: &mut ExecutionContext) -> Result<StageResult, String> {
         let stage_start = SystemTime::now();
@@ -449,11 +511,41 @@ impl Executor {
         let inputs = expand_target(&stage.inputs, &target);
         let outputs = expand_target(&stage.outputs, &target);
 
+        // Effects (farm ADR 0002) decide on their own whether to run, and
+        // are never cached.
+        let is_effect = stage.effect;
+        let effect_key = if is_effect {
+            let variant = exec_ctx.variant.clone();
+            let scope = KeyScope { variant: &variant, target: &target, host: &host };
+            let env = self.stage_env(exec_ctx);
+            match self.effect_before(stage, exec_ctx, &inputs, &scope, &env)? {
+                effect::Before::Run(key) => Some(key),
+                effect::Before::Done(result, refusal) => {
+                    let stage_duration = stage_start.elapsed()
+                        .map_err(|e| format!("Failed to calculate stage duration: {}", e))?
+                        .as_millis() as u64;
+                    return Ok(StageResult {
+                        stage_label: stage.label.clone(),
+                        variant: exec_ctx.variant.clone(),
+                        success: refusal.is_none(),
+                        duration_ms: stage_duration,
+                        task_results: vec![],
+                        cache_key: None,
+                        cache_hit: false,
+                        work_hash,
+                        effect: Some(result),
+                    });
+                }
+            }
+        } else {
+            None
+        };
+
         // Check cache if inputs are declared. With outputs, a hit also needs
         // the outputs to be present and unchanged; without outputs, a hit
         // means the operation already succeeded with exactly these inputs
         // (input change detection), so it is skipped until they change.
-        let operation_key = if !inputs.is_empty() {
+        let operation_key = if !is_effect && !inputs.is_empty() {
             // Compute operation key for cache lookup. The fingerprint covers
             // every task's argv, the operation's definition and the
             // `[env]` globals (see `cache::operation_fingerprint`).
@@ -485,6 +577,7 @@ impl Executor {
                                 cache_key: Some(operation_key.short().to_string()),
                                 cache_hit: true,
                                 work_hash: work_hash.clone(),
+                                effect: None,
                             });
                         }
                     }
@@ -509,6 +602,7 @@ impl Executor {
                                     cache_key: Some(operation_key.short().to_string()),
                                     cache_hit: true,
                                     work_hash: work_hash.clone(),
+                                    effect: None,
                                 });
                             }
                             Ok(Some(_)) => {
@@ -556,23 +650,7 @@ impl Executor {
         let mut task_results = Vec::new();
         let mut stage_success = true;
 
-        // Create task execution context with farm environment variables.
-        let mut env = CapturedEnv::new();
-        // Inject `[env]` globals after the ambient environment (so they
-        // override the caller's shell) but before the reserved FARM_* vars
-        // below (so those always win).
-        for (key, value) in &exec_ctx.globals {
-            env.map.insert(key.clone().into(), value.clone().into());
-        }
-        env.map.insert("FARM_VARIANT".into(), exec_ctx.variant.clone().into());
-        env.map.insert("FARM_GOAL".into(), exec_ctx.goal.clone().into());
-        for (key, value) in exec_ctx.platform.env() {
-            env.map.insert(key.into(), value.into());
-        }
-        env.map.insert("FARM_WORKSPACE".into(), exec_ctx.workspace.to_string_lossy().to_string().into());
-        env.map.insert("FARM_DIR".into(), exec_ctx.farm_dir.to_string_lossy().to_string().into());
-        env.map.insert("FARM_LOG_DIR".into(), exec_ctx.logger.log_dir().to_string_lossy().to_string().into());
-        
+        let env = self.stage_env(exec_ctx);
         let task_ctx = Context {
             env: &env,
             silent: exec_ctx.silent,
@@ -602,6 +680,14 @@ impl Executor {
             }
         }
 
+        // A succeeded effect is verified by its probe, then recorded.
+        let ran_effect = effect_key.is_some();
+        if let (true, Some(key)) = (stage_success, effect_key) {
+            let variant = exec_ctx.variant.clone();
+            let scope = KeyScope { variant: &variant, target: &target, host: &host };
+            stage_success = self.effect_after(stage, exec_ctx, key, &scope, &env)?;
+        }
+
         let stage_duration = stage_start.elapsed()
             .map_err(|e| format!("Failed to calculate stage duration: {}", e))?
             .as_millis() as u64;
@@ -626,6 +712,7 @@ impl Executor {
             cache_key: operation_key.as_ref().map(|k| k.short().to_string()),
             cache_hit: false,
             work_hash,
+            effect: ran_effect.then_some(EffectResult::Ran),
         };
 
         if stage_success {

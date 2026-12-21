@@ -32,6 +32,10 @@ struct Fingerprint<'a> {
     depends: &'a [String],
     tasks: Vec<Vec<String>>,
     globals: BTreeMap<&'a str, &'a str>,
+    /// Effects only (farm ADR 0002), so ordinary operations keep their keys:
+    /// the probe's argv, or an empty array without a probe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effect_probe: Option<Vec<String>>,
 }
 
 /// The fingerprint of `stage` run with the Farmfile's `[env]` `globals`.
@@ -40,10 +44,13 @@ pub fn operation_fingerprint(stage: &Stage, globals: &HashMap<String, String>) -
         v: VERSION,
         label: &stage.label,
         inputs: &stage.inputs,
-        outputs: &stage.outputs,
+        // An effect's outputs are not what it deploys: changing them must
+        // not redeploy (farm ADR 0002 §2).
+        outputs: if stage.effect { &[] } else { &stage.outputs },
         depends: &stage.depends,
         tasks: stage.tasks.iter().map(|t| t.argv()).collect(),
         globals: globals.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect(),
+        effect_probe: stage.effect.then(|| stage.probe.as_ref().map(|p| p.argv()).unwrap_or_default()),
     };
     serde_json::to_string(&fingerprint)
         .expect("Fingerprint serializes infallibly: only strings, arrays and maps")

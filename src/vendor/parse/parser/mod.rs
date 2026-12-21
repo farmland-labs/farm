@@ -286,6 +286,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_parse_plan_with_effect() {
+        let input = "version: 1\n\n[.b]\nwork: make\n\n[effect.deploy]\nafter: b\nwork: ./deploy.sh\nprobe: ./probe.sh\n\n[.postflight]\nafter: deploy\nwork: ./smoke.sh\n";
+        let plan = parse_plan(input).unwrap();
+        let deploy = plan.find_operation("deploy").unwrap();
+        assert!(deploy.effect);
+        assert_eq!(deploy.probe.as_deref(), Some("./probe.sh"));
+        assert!(!plan.find_operation("postflight").unwrap().effect);
+        assert!(plan.warnings.is_empty());
+    }
+
+    #[test]
+    fn test_probe_on_an_ordinary_operation_is_an_error() {
+        let err = parse_plan("version: 1\n\n[.deploy]\nwork: ./deploy.sh\nprobe: ./probe.sh\n").unwrap_err();
+        assert!(err.to_string().contains("only an effect can have"), "{err}");
+    }
+
+    #[test]
     fn test_parse_minimal_plan() {
         let input = "version: 1\n";
         let plan = parse_plan(input).unwrap();

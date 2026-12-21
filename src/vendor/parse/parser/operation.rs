@@ -7,14 +7,14 @@ use nom::character::complete::{char, line_ending};
 use nom::sequence::{delimited, preceded, terminated};
 use nom::combinator::opt;
 
-use super::general::{work_line, after_line, help_line, plugin_comment_line, comment_line, input_line, output_line, env_line, requires_host_line};
+use super::general::{work_line, probe_line, after_line, help_line, plugin_comment_line, comment_line, input_line, output_line, env_line, requires_host_line};
 use super::lenient::{self, Skipped};
 use crate::vendor::parse::task::Task;
 use crate::vendor::parse::plan::Operation;
 
 /// Fields an operation understands. An unknown field is skipped with a
 /// warning; one of these with an invalid value is a hard error.
-const KNOWN_FIELDS: &[&str] = &["work", "after", "help", "input", "output", "env", "variant", "requires_host"];
+const KNOWN_FIELDS: &[&str] = &["work", "probe", "after", "help", "input", "output", "env", "variant", "requires_host"];
 
 /// Parse and skip a variant line (variant are ignored at operation level)
 fn parse_and_skip_variant_line(input: &str) -> IResult<&str, ()> {
@@ -71,6 +71,35 @@ pub fn operation_header(input: &str) -> IResult<&str, String> {
     Ok((input, name.to_string()))
 }
 
+/// `effect_tag` parses the tag of an effect: `effect.` followed by a name.
+/// An effect always has a name and has no short form (farm ADR 0002).
+///
+/// # Examples
+/// ```text
+///     "effect.deploy"  =>  "deploy"
+/// ```
+pub fn effect_tag(input: &str) -> IResult<&str, String> {
+    let identifier = take_while1(|c: char| c.is_alphanumeric() || c == '_' || c == '-');
+    let (input, name) = preceded(tag("effect."), identifier).parse(input)?;
+    Ok((input, name.to_string()))
+}
+
+/// The header of an operation or effect section: the label, and `true`
+/// for an effect.
+///
+/// # Examples
+/// ```text
+///     "[.build]"          =>  ("build", false)
+///     "[effect.deploy]"   =>  ("deploy", true)
+/// ```
+fn section_header(input: &str) -> IResult<&str, (String, bool)> {
+    if let Ok((input, name)) = terminated(delimited(char('['), effect_tag, char(']')), line_ending).parse(input) {
+        return Ok((input, (name, true)));
+    }
+    let (input, name) = operation_header(input)?;
+    Ok((input, (name, false)))
+}
+
 /// `operation_section` parses a complete section of an operation.
 /// The operation section can have plugin comment directives (//! plugin: key=value) 
 /// appearing BEFORE the operation header, acting as decorators.
@@ -110,11 +139,12 @@ pub fn operation_header(input: &str) -> IResult<&str, String> {
 /// (see [`lenient`]) and returned as [`Skipped`]. A known field whose value does
 /// not parse is a hard error (`nom::Err::Failure` positioned at that line).
 pub(crate) fn operation_section(input: &str) -> IResult<&str, (Operation, Vec<Skipped<'_>>)> {
-    // Parse the operation header
-    let (input, label) = operation_header(input)?;
+    // Parse the operation (or effect) header
+    let (input, (label, effect)) = section_header(input)?;
     
     // Create operation (plugin metadata will be added by the plan parser)
     let mut operation = Operation::new(label.clone());
+    operation.effect = effect;
     
     // Parse body lines until we hit another section or EOF
     let mut remaining = input;
@@ -133,6 +163,13 @@ pub(crate) fn operation_section(input: &str) -> IResult<&str, (Operation, Vec<Sk
             continue;
         }
         
+        // Parse the probe of an effect (checked against `effect` by the plan)
+        if let Ok((new_input, probe)) = probe_line(remaining) {
+            operation.probe = Some(probe);
+            remaining = new_input;
+            continue;
+        }
+
         if let Ok((new_input, deps)) = after_line(remaining) {
             operation.depends = deps;
             remaining = new_input;
@@ -242,6 +279,41 @@ pub(crate) fn operation_section(input: &str) -> IResult<&str, (Operation, Vec<Sk
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_effect_section() {
+        let input = "[effect.deploy]\nafter: b\ninput: b.guard\nwork: ./deploy.sh\nprobe: ./deployed.sh \"$FARM_EFFECT_KEY\"\n";
+        let (remaining, (operation, skipped)) = operation_section(input).unwrap();
+        assert_eq!(remaining, "");
+        assert!(skipped.is_empty());
+        assert_eq!(operation.label, "deploy");
+        assert!(operation.effect);
+        assert_eq!(operation.depends, vec!["b"]);
+        assert_eq!(operation.probe.as_deref(), Some("./deployed.sh \"$FARM_EFFECT_KEY\""));
+        assert_eq!(operation.tasks.len(), 1, "the probe is not a work task");
+    }
+
+    #[test]
+    fn test_effect_probe_block() {
+        let input = "[effect.publish]\nwork: ./publish.sh\nprobe:\n    set -e\n    ./check.sh\n";
+        let (_, (operation, _)) = operation_section(input).unwrap();
+        assert_eq!(operation.probe.as_deref(), Some("set -e\n./check.sh"));
+    }
+
+    #[test]
+    fn test_effect_header_needs_a_name_and_has_no_short_form() {
+        assert!(section_header("[effect]\n").is_err());
+        assert!(section_header("[effect.]\n").is_err());
+        assert_eq!(section_header("[.deploy]\n").unwrap().1, ("deploy".to_string(), false));
+        assert_eq!(section_header("[effect.deploy]\n").unwrap().1, ("deploy".to_string(), true));
+    }
+
+    #[test]
+    fn test_operation_is_not_an_effect() {
+        let (_, (operation, _)) = operation_section("[.build]\nwork: make\n").unwrap();
+        assert!(!operation.effect);
+        assert!(operation.probe.is_none());
+    }
 
     #[test]
     fn test_operation_tag() {

@@ -139,7 +139,22 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
     }
 
     // Execute the plan (skip_deps=true when --only/-1 is specified)
-    match executor.execute_plan(&plan, &goal, &variant, &platform, args.silent, &args.log_output, args.only, args.split_streams, args.no_cache, interactive, args.build_id.as_deref()) {
+    let effects = if args.no_effects {
+        farm::effect::EffectPolicy::NoEffects
+    } else {
+        farm::effect::EffectPolicy::Default
+    };
+    let opts = farm::engine::RunOptions {
+        silent: args.silent,
+        log_output: &args.log_output,
+        skip_deps: args.only,
+        split_streams: args.split_streams,
+        no_cache: args.no_cache,
+        interactive,
+        build_id: args.build_id.as_deref(),
+        effects,
+    };
+    match executor.execute_plan(&plan, &goal, &variant, &platform, &opts) {
         Ok(result) => {
             if let Some(sig) = result.cancelled {
                 farm::errln!("⊘ Farm operation cancelled ({})", farm::lifecycle::signal_name(sig));
@@ -160,8 +175,11 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
                             }
                         })
                         .unwrap_or_default();
+                    use farm::effect::EffectResult;
                     let status = if stage_result.cache_hit {
                         "⚡"
+                    } else if matches!(stage_result.effect, Some(EffectResult::SatisfiedByRecord | EffectResult::SatisfiedByProbe)) {
+                        "⏭ (effect already done)"
                     } else if stage_result.success {
                         "✓"
                     } else {

@@ -16,7 +16,7 @@ use std::path::Path;
 use crate::vendor::protocol::fs_guard;
 
 /// Subdirectories of `.farm/` that farm deletes in or writes state to.
-pub const GUARDED_SUBDIRS: &[&str] = &["run", "ctx", "cache"];
+pub const GUARDED_SUBDIRS: &[&str] = &["run", "ctx", "cache", "effects"];
 
 fn is_symlink(path: &Path) -> bool {
     path.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false)
@@ -44,6 +44,17 @@ pub fn check(farm_dir: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Write `farm_dir/.gitignore` ignoring everything, unless one exists.
+/// `.farm/` is farm's private state: committed, its effect records would
+/// make a fresh clone skip deploys it never did.
+pub fn ignore_in_git(farm_dir: &Path) -> io::Result<()> {
+    let path = farm_dir.join(".gitignore");
+    if path.symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    std::fs::write(path, "# farm's private state; created by farm\n*\n")
 }
 
 /// Delete `target`, which must lie inside `farm_dir`, without following

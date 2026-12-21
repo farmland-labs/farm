@@ -84,6 +84,16 @@ pub struct Operation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires_host: Option<String>,
 
+    /// `true` for an `[effect.name]` section: an operation that changes the
+    /// world outside the workspace (deploy, publish). See farm ADR 0002.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub effect: bool,
+
+    /// Command from `probe:` (effects only): exit 0 when the world is
+    /// already in the state the effect produces, 1 when not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<String>,
+
     /// Plugin metadata from //! plugin: key=value comments
     pub plugin_metadata: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
 }
@@ -100,6 +110,8 @@ impl Operation {
             outputs: Vec::new(),
             declared_env: HashMap::new(),
             requires_host: None,
+            effect: false,
+            probe: None,
             plugin_metadata: std::collections::HashMap::new(),
         }
     }
@@ -215,6 +227,15 @@ impl Plan {
         // Validate that the operation has at least one task
         if operation.tasks.is_empty() {
             return Err(format!("Operation '{}' must have at least one 'work:' field", operation.label));
+        }
+
+        // `probe:` checks the state an effect produces; an ordinary
+        // operation has no such state.
+        if operation.probe.is_some() && !operation.effect {
+            return Err(format!(
+                "Operation '{}' has a 'probe:', which only an effect can have; declare it as [effect.{}]",
+                operation.label, operation.label
+            ));
         }
 
         // An include/exclude list must select something
