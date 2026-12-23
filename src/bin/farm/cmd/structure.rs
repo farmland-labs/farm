@@ -4,11 +4,15 @@
 //! machine consumption by tools that schedule goals.
 //!
 //! The output carries names only (goals, variants, targets with their host
-//! patterns, and each goal's `requires_host:` patterns) plus a hash of the
-//! Farmfile. Everything else stays out: operations, dependencies, task
-//! counts, `help:` texts, commands, environment and the text of skipped
-//! content. Free text from the Farmfile could otherwise leave the machine
-//! that parsed it.
+//! patterns, each goal's `requires_host:` patterns and the effects it runs)
+//! plus a hash of the Farmfile. Everything else stays out: other
+//! operations, dependencies, task counts, `help:` texts, commands, probe
+//! commands, environment and the text of skipped content. Free text from
+//! the Farmfile could otherwise leave the machine that parsed it.
+//!
+//! Effects are named because a scheduler needs them to place goals that
+//! change the outside world and to spot goals that share one (farm ADR
+//! 0002 §8). Only effects some goal runs are listed.
 //!
 //! The structure does not depend on the machine that produces it: host
 //! lists and `requires_host:` are reported, never evaluated here.
@@ -22,7 +26,7 @@ use std::fmt;
 use std::io::Read;
 use std::path::Path;
 
-use farm::parser::ParsedPlan;
+use farm::parser::{ParsedOperation as Operation, ParsedPlan};
 use farm::vendor::protocol::platform::{HostPattern, Platform};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -30,7 +34,7 @@ use sha2::{Digest, Sha256};
 /// Version of the output format. Bump it whenever the output for the same
 /// Farmfile can change (new fields, different parsing), so consumers that
 /// cache structures by Farmfile hash know to parse again.
-pub(crate) const SCHEMA: u32 = 2;
+pub(crate) const SCHEMA: u32 = 3;
 
 /// Largest Farmfile accepted for structure output.
 pub(crate) const MAX_FARMFILE_BYTES: u64 = 256 * 1024;
@@ -55,6 +59,8 @@ pub(crate) struct Structure {
     pub targets: Vec<Target>,
     /// Sorted by name.
     pub goals: Vec<Goal>,
+    /// Effects some goal runs, sorted by name.
+    pub effects: Vec<Effect>,
     /// Number of parts this farm did not recognise and skipped (their
     /// text is reported on stderr only). Non-zero means the structure may
     /// be incomplete, e.g. a Farmfile written for a newer farm.
@@ -75,6 +81,16 @@ pub(crate) struct Goal {
     /// `requires_host:` patterns of every operation the goal runs (with its
     /// dependencies), sorted. A host must match all of them.
     pub requires_host: Vec<String>,
+    /// Effects the goal runs, itself or as dependencies, sorted.
+    pub effects: Vec<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub(crate) struct Effect {
+    /// The effect's operation label.
+    pub name: String,
+    /// `true` when it has a `probe:`; the command itself stays out.
+    pub probe: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -129,13 +145,24 @@ pub(crate) fn read_farmfile(path: &Path) -> Result<(Vec<u8>, String), StructureE
 pub(crate) fn structure(bytes: &[u8], plan: &ParsedPlan) -> Result<Structure, StructureError> {
     let mut variants = checked_names("variant", plan.variants.iter())?;
     variants.dedup();
-    let goals = checked_names("goal", plan.goals.keys())?
+    let goals: Vec<Goal> = checked_names("goal", plan.goals.keys())?
         .into_iter()
         .map(|name| {
-            let requires_host = checked_patterns(required_hosts(plan, &plan.goals[&name]).into_iter())?;
-            Ok(Goal { name, requires_host })
+            let ops = closure(plan, &plan.goals[&name]);
+            let requires_host = checked_patterns(ops.iter().flat_map(|op| op.requires_host.iter()))?;
+            let mut effects = checked_names("effect", ops.iter().filter(|op| op.effect).map(|op| &op.label))?;
+            effects.dedup();
+            Ok(Goal { name, requires_host, effects })
         })
         .collect::<Result<_, StructureError>>()?;
+    let used: BTreeSet<&str> = goals.iter().flat_map(|g| g.effects.iter().map(String::as_str)).collect();
+    let effects = used
+        .into_iter()
+        .map(|name| Effect {
+            name: name.to_string(),
+            probe: plan.operations.iter().any(|op| op.label == name && op.probe.is_some()),
+        })
+        .collect();
     let mut targets = Vec::new();
     for decl in plan.targets.iter().flatten() {
         if targets.len() == MAX_NAMES {
@@ -151,13 +178,14 @@ pub(crate) fn structure(bytes: &[u8], plan: &ParsedPlan) -> Result<Structure, St
         variants,
         targets,
         goals,
+        effects,
         unrecognised: plan.warnings.len(),
     })
 }
 
-/// `requires_host:` patterns of `operation` and everything it depends on.
-fn required_hosts<'a>(plan: &'a ParsedPlan, operation: &str) -> BTreeSet<&'a String> {
-    let mut patterns = BTreeSet::new();
+/// `operation` and everything it depends on.
+fn closure<'a>(plan: &'a ParsedPlan, operation: &str) -> Vec<&'a Operation> {
+    let mut ops = Vec::new();
     let mut seen = HashSet::new();
     let mut todo = vec![operation];
     while let Some(label) = todo.pop() {
@@ -165,11 +193,11 @@ fn required_hosts<'a>(plan: &'a ParsedPlan, operation: &str) -> BTreeSet<&'a Str
             continue;
         }
         if let Some(op) = plan.operations.iter().find(|op| op.label == label) {
-            patterns.extend(op.requires_host.iter());
+            ops.push(op);
             todo.extend(op.depends.iter().map(String::as_str));
         }
     }
-    patterns
+    ops
 }
 
 /// Host patterns, checked against the platform grammar and the limits,
@@ -226,9 +254,10 @@ mod tests {
         assert_eq!(s.schema, SCHEMA);
         assert_eq!(s.variants, vec!["debug", "release"]);
         assert_eq!(s.goals, vec![
-            Goal { name: "build".into(), requires_host: vec![] },
-            Goal { name: "test".into(), requires_host: vec![] },
+            Goal { name: "build".into(), requires_host: vec![], effects: vec![] },
+            Goal { name: "test".into(), requires_host: vec![], effects: vec![] },
         ]);
+        assert!(s.effects.is_empty());
         assert!(s.targets.is_empty());
         assert_eq!(s.unrecognised, 0);
         assert!(s.farmfile_hash.starts_with("sha256:") && s.farmfile_hash.len() == 7 + 64);
@@ -255,11 +284,36 @@ mod tests {
             Target { name: "wasi-wasm32".into(), hosts: vec!["linux-*".into(), "macos-*".into()] },
         ]);
         assert_eq!(s.goals, vec![
-            Goal { name: "build".into(), requires_host: vec![] },
-            Goal { name: "universal".into(), requires_host: vec!["*-aarch64".into(), "macos-*".into()] },
+            Goal { name: "build".into(), requires_host: vec![], effects: vec![] },
+            Goal { name: "universal".into(), requires_host: vec!["*-aarch64".into(), "macos-*".into()], effects: vec![] },
         ]);
         let json = serde_json::to_string(&s).unwrap();
-        assert!(json.contains(r#""schema":2"#) && !json.contains("sign") && !json.contains("lipo\""), "{json}");
+        assert!(json.contains(r#""schema":3"#) && !json.contains("sign") && !json.contains("lipo\""), "{json}");
+    }
+
+    /// Schema 3: the effects each goal runs, and whether they have a probe;
+    /// never the probe command or other operations.
+    #[test]
+    fn effects_per_goal() {
+        let content = "version: 1\n\n[goal]\nbuild: b\ndeploy: deploy\npostflight: postflight\n\n\
+            [.b]\nwork: make\n\n\
+            [effect.deploy]\nafter: b\nwork: ./deploy.sh\nprobe: ./deployed-version.sh\n\n\
+            [effect.notify]\nwork: ./notify.sh\n\n\
+            [effect.unused]\nwork: ./x.sh\n\n\
+            [.postflight]\nafter: deploy, notify\nwork: ./smoke.sh\n";
+        let s = structure(content.as_bytes(), &parse(content)).unwrap();
+        let effects = |goal: &str| s.goals.iter().find(|g| g.name == goal).unwrap().effects.clone();
+        assert_eq!(effects("build"), Vec::<String>::new());
+        assert_eq!(effects("deploy"), vec!["deploy"]);
+        assert_eq!(effects("postflight"), vec!["deploy", "notify"]);
+        assert_eq!(s.effects, vec![
+            Effect { name: "deploy".into(), probe: true },
+            Effect { name: "notify".into(), probe: false },
+        ]);
+        let json = serde_json::to_string(&s).unwrap();
+        for leaked in ["unused", "deployed-version", "smoke", "deploy.sh"] {
+            assert!(!json.contains(leaked), "{leaked} in {json}");
+        }
     }
 
     #[test]

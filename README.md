@@ -414,12 +414,16 @@ pointing to unknown operations).
 Farmfile declares, for tools that schedule goals:
 
 ```json
-{"schema":2,"farmfile_hash":"sha256:…","variants":["debug","release"],"targets":[{"name":"linux-x86_64","hosts":[]},{"name":"windows-x86_64","hosts":["linux-x86_64"]}],"goals":[{"name":"build","requires_host":[]},{"name":"sign","requires_host":["macos-*"]}],"unrecognised":0}
+{"schema":3,"farmfile_hash":"sha256:…","variants":["debug","release"],"targets":[{"name":"linux-x86_64","hosts":[]},{"name":"windows-x86_64","hosts":["linux-x86_64"]}],"goals":[{"name":"build","requires_host":[],"effects":[]},{"name":"deploy","requires_host":["macos-*"],"effects":["deploy"]}],"effects":[{"name":"deploy","probe":true}],"unrecognised":0}
 ```
 
-- Names only: operations, dependencies, `help:` texts, commands,
-  environment and skipped content stay out, so no free text from the
-  Farmfile leaves the machine that parsed it.
+- Names only: other operations, dependencies, `help:` texts, commands,
+  probe commands, environment and skipped content stay out, so no free
+  text from the Farmfile leaves the machine that parsed it.
+- A goal's `effects` lists the effects it runs, itself or as
+  dependencies. The top-level `effects` lists each of them once, with
+  whether it has a `probe:`. A scheduler uses them to place goals that
+  change the outside world and to spot goals that share an effect.
 - `targets` is empty without a `[target]` section. A goal's
   `requires_host` lists the patterns of every operation it runs, with its
   dependencies; a host must match all of them. Host lists and

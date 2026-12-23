@@ -409,8 +409,9 @@ the goals that need it.
    have no timeout of their own yet, like `work:` lines.
 6. Analyzer wording; README section with the deploy / postflight example.
    **Done.**
-7. Open: plan decisions (TODO in 7), effect names per goal in `farm plan
-   --format structure` for orchestrators, a probe timeout.
+7. Effect names per goal, and whether each has a probe, in `farm plan
+   --format structure` (schema 3) for orchestrators. **Done.**
+8. Open: plan decisions (TODO in 7), a probe timeout.
 
 TODO: decide whether records expire (a maximum age as an option), and
 whether `farm cache` lists and clears records or gets its own command.
