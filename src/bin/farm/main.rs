@@ -175,6 +175,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 strict: args.strict,
                 goals_only: args.goals_only,
                 no_effects: args.no_effects,
+                profile: args.profile.clone(),
                 command: None,
             };
             
@@ -194,7 +195,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some(Commands::Plan { farmfile, variant, format, verbose }) => {
             let farmfile = pick_farmfile(farmfile, top.farmfile);
-            handle_plan_command(farmfile, variant.or(top.variant), format, verbose)
+            handle_plan_command(farmfile, variant.or(top.variant), format, verbose, args.profile.as_deref())
         }
         Some(Commands::Ctx { command }) => {
             match command {
@@ -246,7 +247,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         None => {
             // No subcommand: default to `plan` (like running `farm plan`)
             let farmfile = pick_farmfile(None, top.farmfile);
-            handle_plan_command(farmfile, top.variant, "tree".to_string(), false)
+            handle_plan_command(farmfile, top.variant, "tree".to_string(), false, args.profile.as_deref())
         }
     }
 }

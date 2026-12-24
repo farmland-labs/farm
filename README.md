@@ -148,7 +148,8 @@ farm log -l
 
 ## Farmfile Format
 
-A Farmfile starts with `version: 1` and is composed of sections. Operations
+A Farmfile starts with `version: 1` (`version: 2` when it declares
+[profiles](#profiles)) and is composed of sections. Operations
 (`[.<name>]`, long form `[operation.<name>]`) declare the work and its
 dependencies; the other sections are optional.
 
@@ -213,6 +214,7 @@ Section reference:
 | `[env]` | Env vars set for all operations (see [`[env]` Section](#env-section)) |
 | `[goal]` | The public interface: goal names → operation labels; a bare name exports the operation of the same name. Build agents (`--goals-only`) can run goals only; other operations are internal |
 | `[cache]` | Global cache config (see [`[cache]` Configuration Section](#cache-configuration-section)) |
+| `[profile.<name>]` | Settings and secrets effects run with: `branches:`, `env:`, `secret:` (see [Profiles](#profiles); needs `version: 2`) |
 | `[.<name>]` / `[operation.<name>]` | An operation: `work:`, `after:`, `help:`, `input:`, `output:`, `env:`, `variant:`, `requires_host:` (see [Operations](#operations)) |
 
 ### <a id="operations"></a>Operations
@@ -227,7 +229,7 @@ drops the keyword. Fields:
 | `after: a, b` | Operations that must run first (or one per indented line). |
 | `help: <text>` | One-line description, shown in `farm plan` (`goal -> operation  # text`) and in shell completion. |
 | `input:` / `output:` | Glob patterns (comma-separated or one per indented line). A `!` prefix excludes: a file is selected if it matches an include and no exclude, e.g. `!firmware/**`. `!dir/` is short for `!dir/**`. A list of only excludes is an error. Note `*` does not cross `/`; use `dir/**/*` for all files below `dir`, or the shorthand `dir/` (a trailing `/` means everything below the directory, at any depth; the root `/` alone is not expanded). |
-| `env: KEY, KEY=value` | Env that is part of the cache key (see [Operation Cache](#operation-cache-system)). |
+| `env: KEY, KEY=value` | Env that is part of the cache key (see [Operation Cache](#operation-cache-system)). It does **not** set anything: `KEY=value` puts that value into the key, a bare `KEY` the caller's current value. Values follow the [value rules](#env-values). |
 | `requires_host: <pattern>` | The host this operation needs, e.g. `macos-*`. A run that includes it fails before anything runs on another host (see [Targets and hosts](#targets)). |
 
 In `input:` and `output:`, `${FARM_TARGET}` is replaced by the run's target
@@ -311,6 +313,115 @@ only when its definition changes, and farm warns about it. `--no-effects`
 guards against **accidents** (a verify job that would deploy), not a
 security boundary: `work:` runs arbitrary code either way. See
 [ADR 0002](docs/adr/0002-effect-operations.md).
+
+### <a id="profiles"></a>Profiles
+
+A variant shapes how something is **built**; a profile is the set of
+settings an effect **applies** it with: a local minikube, staging,
+production. One `deploy` effect then serves every place it lands.
+
+```toml
+version: 2
+
+[profile.production]
+branches: master, release/*
+env: DEPLOY_URL=https://k8s.prod.example.com
+secret: KUBE_TOKEN
+
+[profile.development]
+branches:
+    dev/*
+    feature/*
+env: DEPLOY_URL=https://k8s.staging.example.com
+
+[profile.default]             # anything else, and checkouts without git
+env: DEPLOY_URL=https://minikube.local
+```
+
+| Field | Meaning |
+|---|---|
+| `branches:` | branch globs: `*` within one path segment, `**` across `/` |
+| `env:` | settings for effects: `NAME=value` **sets** `NAME` in every effect's environment; a bare `NAME` keeps the caller's value. Both go into the effect's key. Values follow the [value rules](#env-values) |
+| `secret:` | names of variables the caller provides (tokens, passwords); never set in the Farmfile. See [Secrets and masking](#secrets) |
+
+**Selection**: `--profile <name>` wins. Otherwise the current git branch
+selects (`FARM_BRANCH` only when HEAD is detached, as on build agents),
+then `FARM_PROFILE` for a branch no profile maps, then the declared
+`default`. A branch two profiles match, a `FARM_PROFILE` or `FARM_BRANCH`
+that contradicts the checkout, a name the Farmfile does not declare, or no
+profile at all refuses effects; the run fails before anything executes.
+A run without effects needs no profile, and a Farmfile without profiles
+works as before. `farm plan` shows which profile `farm run` would use.
+
+#### <a id="process-env"></a>What reaches an operation's and an effect's process
+
+A command farm runs gets exactly the environment farm builds for it,
+nothing inherited past it. Later rows override earlier ones:
+
+| # | Source | Operations | Effects and probes |
+|---|---|---|---|
+| 1 | the caller's environment (shell, CI, build agent), plus an untracked `.env` for variables the caller did not set | yes | yes |
+| 2 | `[env]` section | yes | yes |
+| 3 | profile `env:` literals (`NAME=value`) | **no** | yes |
+| 4 | reserved `FARM_*` variables (`FARM_GOAL`, `FARM_TARGET`, …) | yes | yes |
+| 5 | `FARM_PROFILE` (the active profile's name) | **no** | yes |
+| 6 | `FARM_EFFECT`, `FARM_EFFECT_KEY` | no | probes only |
+| − | declared `secret:` names, of any profile | **removed** | removed, except the active profile's own |
+
+So with `production` active, a deploy sees `DEPLOY_URL=https://k8s.prod.example.com`,
+`FARM_PROFILE=production` and `KUBE_TOKEN` from the caller; the build step
+before it sees none of the three, even if the caller exported
+`KUBE_TOKEN`. Builds are therefore the same for every profile and cached
+across them. This guards against accidents, not against a hostile build
+step: operations run as the same user on the same machine.
+
+An operation's or effect's own `env:` line never sets anything; it only
+decides what goes into the cache or effect key.
+
+#### <a id="env-values"></a>`env:` values
+
+farm passes values on literally and never expands them (`$HOME` stays
+`$HOME`). A value may contain letters, digits and `_ - . : / @ % + = ~`:
+enough for URLs, paths, versions and flags
+(`https://user@host:6443/api`, `-O2`, `1.75`). Characters a shell would
+interpret are refused when the Farmfile is read: `$`, quotes, backticks,
+`\`, `;`, `|`, `&`, `<`, `>`, parentheses, braces, `*`, `?`, `#` and
+whitespace. `,` separates values on one line. A value that needs more (a
+query string, spaces) belongs in the script that uses it, or in
+`[env]`, whose values are literal to the end of the line.
+
+#### <a id="secrets"></a>Secrets and masking
+
+`secret:` names the variables a profile needs but the Farmfile must never
+contain. Declaring them does four things:
+
+1. **Required**: before a run that contains an effect starts, farm checks
+   that every secret of the active profile is set and not empty
+   (`profile production needs KUBE_TOKEN`). Nothing has run yet when this
+   fails.
+2. **Masked**: farm replaces the values of declared secrets with `***`
+   in everything it prints and writes to its logs, including a secret a
+   deploy script echoes by accident, and in interactive (terminal) mode,
+   where output arrives in pieces. Values shorter than four characters
+   are not masked (they would hide unrelated text); farm warns about
+   them. Masking is best effort, as in any CI: a script that encodes,
+   splits or transforms a secret defeats it.
+3. **Kept to effects**: removed from every operation's environment (see
+   the table above), and from effects of other profiles.
+4. **Kept out of farm's files**: never part of a cache or effect key,
+   records or `manifest.json`, not even as a hash. Rotating a token does
+   not redeploy.
+
+Secret values come from the caller: the environment of a build agent, a
+CI variable, an `export` or `op run -- farm run deploy` on a terminal, or
+a `.env` that git does not track. A secret taken from a `.env` that git
+tracks fails the run: a committed token would reach every checkout. A
+secret name may not appear in `[env]`, any `env:` or `[cache]`, which
+would put it into the Farmfile or a key. farm does not fetch secrets from
+a vault itself.
+
+**Records** are kept per profile: deploying with `development` never marks
+`production` as deployed. See [ADR 0003](docs/adr/0003-profiles.md).
 
 ### <a id="targets"></a>Targets and hosts
 
@@ -414,7 +525,7 @@ pointing to unknown operations).
 Farmfile declares, for tools that schedule goals:
 
 ```json
-{"schema":3,"farmfile_hash":"sha256:…","variants":["debug","release"],"targets":[{"name":"linux-x86_64","hosts":[]},{"name":"windows-x86_64","hosts":["linux-x86_64"]}],"goals":[{"name":"build","requires_host":[],"effects":[]},{"name":"deploy","requires_host":["macos-*"],"effects":["deploy"]}],"effects":[{"name":"deploy","probe":true}],"unrecognised":0}
+{"schema":4,"farmfile_hash":"sha256:…","variants":["debug","release"],"targets":[{"name":"linux-x86_64","hosts":[]},{"name":"windows-x86_64","hosts":["linux-x86_64"]}],"goals":[{"name":"build","requires_host":[],"effects":[]},{"name":"deploy","requires_host":["macos-*"],"effects":["deploy"]}],"effects":[{"name":"deploy","probe":true}],"profiles":["default","production"],"unrecognised":0}
 ```
 
 - Names only: other operations, dependencies, `help:` texts, commands,
@@ -424,6 +535,8 @@ Farmfile declares, for tools that schedule goals:
   dependencies. The top-level `effects` lists each of them once, with
   whether it has a `probe:`. A scheduler uses them to place goals that
   change the outside world and to spot goals that share an effect.
+- `profiles` lists the profile names, so a scheduler can offer them and
+  pass `--profile`. Branch patterns, settings and secret names stay out.
 - `targets` is empty without a `[target]` section. A goal's
   `requires_host` lists the patterns of every operation it runs, with its
   dependencies; a host must match all of them. Host lists and
@@ -611,6 +724,8 @@ farm reads these from the environment:
 | `FARM_VARIANT` / `FARM_GOAL` | Default variant / goal |
 | `FARM_STRICT` | `1`/`true`/`yes`: same as `--strict` (fail on unrecognised Farmfile content) |
 | `FARM_NO_EFFECTS` | `1`/`true`/`yes`: same as `--no-effects` (refuse every [effect](#effects)) |
+| `FARM_PROFILE` | [Profile](#profiles) for a branch no profile maps; never overrides the mapping (not from `.env`) |
+| `FARM_BRANCH` | Branch for profile selection when HEAD is detached (not from `.env`) |
 | `NO_COLOR` | Disable colored output (e.g. the `farm version` banner) |
 | `RUST_LOG` | Logging level (e.g. `farm=debug`, `farm::cache=debug`) |
 
@@ -627,6 +742,7 @@ During a run, farm also **sets** these for each operation's command
 | `FARM_HOST_OS` / `FARM_HOST_ARCH` | `linux` / `x86_64` |
 | `FARM_CROSS` | `1` for a cross build, `0` for native |
 | `FARM_WORKSPACE`, `FARM_DIR`, `FARM_LOG_DIR` | paths of the workspace, `.farm/` and the run's log directory |
+| `FARM_PROFILE` | effects only: the active [profile](#profiles) |
 
 `FARM_TARGET` is the target platform, not the goal (that is `FARM_GOAL`).
 A Farmfile without a `[target]` section that still reads `FARM_TARGET` gets
@@ -655,6 +771,7 @@ for input gets EOF and fails fast rather than hanging.
 | `--verbose` | Enable debug-level logging |
 | `--strict` | Fail on unrecognised Farmfile content instead of warning (see [Compatibility](#farmfile-compatibility)) |
 | `--no-effects` | Refuse every [effect](#effects) in the run (env: `FARM_NO_EFFECTS`) |
+| `--profile` | [Profile](#profiles) for effects; overrides the Farmfile's branch mapping |
 | `-V, --version` | Print version (rustc-style) |
 | `--only, -1` | Run only the goal, skip dependencies |
 | `--no-cache, -n` | Bypass cache, always re-execute |
@@ -881,12 +998,13 @@ Only environment variables **declared in the Farmfile** are included:
 
 ```toml
 [operation.build]
-env: RUSTFLAGS="-C target-cpu=native", CC
+env: RUSTFLAGS=-Ctarget-cpu=native, CC
 input: src/**/*.rs
 work: cargo build
 ```
 
-- `RUSTFLAGS="-C target-cpu=native"` — literal value is hashed
+- `RUSTFLAGS=-Ctarget-cpu=native` — literal value is hashed (not set: the
+  key only; see [`env:` values](#env-values) for what a value may contain)
 - `CC` — **current value** of `$CC` at execution time is hashed (bare key = capture)
 
 Environment variables are sorted by name before hashing for determinism.

@@ -143,6 +143,16 @@ pub(crate) struct Args {
     )]
     pub(crate) goals_only: bool,
 
+    /// The profile effects run with (farm ADR 0003). Overrides the
+    /// Farmfile's branch mapping; without it the branch, then
+    /// `FARM_PROFILE`, then the declared `default` profile select.
+    #[arg(
+        long,
+        global = true,
+        help = "Profile for effects: overrides the Farmfile's branch mapping (fallback: FARM_PROFILE, then [profile.default])"
+    )]
+    pub(crate) profile: Option<String>,
+
     /// Refuse every effect in the run, even a requested or satisfied one.
     #[arg(
         long,

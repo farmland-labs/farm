@@ -67,6 +67,8 @@ pub mod plan;
 pub mod build_logger;
 pub mod context;
 pub mod effect;
+pub mod mask;
+pub mod profile;
 pub mod engine;
 // Re-export tracing's base log macros at the crate root so the
 // `#[macro_export]` macros in `vendor/log/mod.rs` (e.g.

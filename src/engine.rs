@@ -26,6 +26,7 @@ use crate::work_hash::compute_work_hash;
 use crate::write_farm_notice;
 use crate::vendor::parse::{CacheConfig, EnvValue};
 use crate::effect::{EffectPolicy, EffectResult, RecordStore};
+use crate::profile::{RunProfile, Selection};
 
 mod effect;
 
@@ -46,6 +47,8 @@ pub struct RunOptions<'a> {
     pub build_id: Option<&'a str>,
     /// `--no-effects` / `FARM_NO_EFFECTS` (farm ADR 0002).
     pub effects: EffectPolicy,
+    /// The run's profile (farm ADR 0003); `None` is no profile.
+    pub profile: Option<&'a RunProfile>,
 }
 
 /// Execution context for a build run
@@ -78,6 +81,8 @@ pub struct ExecutionContext {
     pub no_cache: bool,
     /// This workspace's effect records, opened on first use.
     pub records: Option<RecordStore>,
+    /// The run's profile: what effects get, what operations lose.
+    pub profile: RunProfile,
     pub build_id: String,
 }
 
@@ -146,7 +151,15 @@ impl Executor {
     /// Execute a plan for a specific goal, variant and target platform.
     /// `platform` comes from [`crate::target::select`].
     pub fn execute_plan(&self, plan: &Plan, goal: &str, variant: &str, platform: &BuildPlatform, opts: &RunOptions<'_>) -> Result<ExecutionResult, String> {
-        let RunOptions { silent, log_output, skip_deps, split_streams, no_cache, interactive, build_id, effects } = *opts;
+        let RunOptions { silent, log_output, skip_deps, split_streams, no_cache, interactive, build_id, effects, profile } = *opts;
+        let profile = profile.cloned().unwrap_or_default();
+        // Mask secret values in everything farm prints and logs from here
+        // on (farm ADR 0003 §6).
+        let (mask_values, too_short) = profile.mask_values();
+        crate::mask::install(mask_values);
+        for name in &too_short {
+            crate::errln!("⚠️  {name} is shorter than {} characters and is not masked in the output", crate::profile::MIN_MASKED_LEN);
+        }
         let start_time = SystemTime::now();
         // From here on SIGINT/SIGTERM/SIGHUP stop the running operation and
         // the run ends as `cancelled` instead of killing farm outright.
@@ -258,6 +271,7 @@ impl Executor {
             shared_effects: plan.shared_effects().into_iter().map(|s| (s.effect.clone(), s.hint())).collect(),
             no_cache,
             records: None,
+            profile,
             build_id: effective_build_id.clone(),
         };
 
@@ -274,6 +288,24 @@ impl Executor {
 
         // `requires_host:` is a check before anything runs, not a filter.
         crate::target::check_requires_host(&execution_order, &platform.host)?;
+
+        // Profile (farm ADR 0003): an unclear selection or a missing secret
+        // fails before anything runs when the run contains an effect, so a
+        // build that already ran is never the reason a deploy fails halfway.
+        let runs_effects = effects == EffectPolicy::Default && execution_order.iter().any(|s| s.effect);
+        match &exec_ctx.profile.selection {
+            Selection::Active { name, source } => {
+                crate::outln!("🎫 Profile: {} ({})", name, source);
+                info!(profile = %name, source = %source, "Profile selected");
+                if runs_effects {
+                    exec_ctx.profile.check_secrets(&self.workspace)?;
+                }
+            }
+            Selection::Refused(msg) if runs_effects => {
+                return Err(format!("effects refused: {msg}"));
+            }
+            Selection::Refused(_) | Selection::None => {}
+        }
 
         // Execute stages in dependency order
         let mut executed_stages = Vec::new();
@@ -325,7 +357,7 @@ impl Executor {
         // Generate replay manifest
         // Capture build-relevant environment variables (names + value
         // digests only; credentials are never recorded)
-        let build_env = crate::env_capture::capture_process_env();
+        let build_env = crate::env_capture::capture_process_env(&exec_ctx.profile.secret_names);
         
         let manifest = ReplayManifest::from_execution(
             &effective_build_id,
@@ -491,6 +523,18 @@ impl Executor {
         env.map.insert("FARM_WORKSPACE".into(), exec_ctx.workspace.to_string_lossy().to_string().into());
         env.map.insert("FARM_DIR".into(), exec_ctx.farm_dir.to_string_lossy().to_string().into());
         env.map.insert("FARM_LOG_DIR".into(), exec_ctx.logger.log_dir().to_string_lossy().to_string().into());
+        // Operations never see a declared secret (farm ADR 0003 §4).
+        exec_ctx.profile.strip_secrets(&mut env);
+        env
+    }
+
+    /// The environment of `stage`: an effect (and its probe) also gets the
+    /// active profile's `env:`, secrets and `FARM_PROFILE`.
+    fn env_for(&self, stage: &Stage, exec_ctx: &ExecutionContext) -> CapturedEnv {
+        let mut env = self.stage_env(exec_ctx);
+        if stage.effect {
+            exec_ctx.profile.add_effect_env(&mut env);
+        }
         env
     }
 
@@ -517,7 +561,7 @@ impl Executor {
         let effect_key = if is_effect {
             let variant = exec_ctx.variant.clone();
             let scope = KeyScope { variant: &variant, target: &target, host: &host };
-            let env = self.stage_env(exec_ctx);
+            let env = self.env_for(stage, exec_ctx);
             match self.effect_before(stage, exec_ctx, &inputs, &scope, &env)? {
                 effect::Before::Run(key) => Some(key),
                 effect::Before::Done(result, refusal) => {
@@ -650,7 +694,7 @@ impl Executor {
         let mut task_results = Vec::new();
         let mut stage_success = true;
 
-        let env = self.stage_env(exec_ctx);
+        let env = self.env_for(stage, exec_ctx);
         let task_ctx = Context {
             env: &env,
             silent: exec_ctx.silent,

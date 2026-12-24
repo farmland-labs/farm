@@ -134,12 +134,12 @@ fn stream_lines(mut reader: impl BufRead, source: OutputSource, mut emit: impl F
 /// Write one line to farm's stdout. A closed stdout (the reader of a pipe
 /// went away, EPIPE) must not abort the build, so errors are ignored.
 fn out_line(line: &str) {
-  crate::outln!("{}", line);
+  crate::outln!("{}", crate::mask::line(line));
 }
 
 /// [`out_line`] for stderr.
 fn err_line(line: &str) {
-  crate::errln!("{}", line);
+  crate::errln!("{}", crate::mask::line(line));
 }
 
 /// Join the output threads, but give up after `limit`. Leftovers in the
@@ -192,7 +192,11 @@ impl<'i> WrappedCommand<'i> {
       let is_terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
       
       let mut cmd = Command::new(bin);
+      // `ctx.env` is the whole environment (farm's own plus its injections,
+      // minus what an operation must not see, such as a profile's secrets):
+      // nothing is inherited past it.
       cmd.args(args)
+        .env_clear()
         .envs(ctx.env.map.iter())
         // Operations run non-interactively. The child's stdin is /dev/null so
         // a process that tries to read input (e.g. a config prompt) gets EOF
@@ -406,8 +410,10 @@ impl<'i> WrappedCommand<'i> {
     // portable-pty's CommandBuilder inherits the parent environment; ctx.env
     // already carries that plus farm's FARM_* injections, so overlaying it
     // matches the piped path. cwd is inherited (as with std::process::Command).
+    // Cleared first, as in the piped path: ctx.env is the whole environment.
     let mut builder = CommandBuilder::new(bin);
     builder.args(args);
+    builder.env_clear();
     for (k, v) in ctx.env.map.iter() {
       builder.env(k, v);
     }
@@ -482,6 +488,8 @@ impl<'i> WrappedCommand<'i> {
     let silent = ctx.silent;
     let mut stdout = std::io::stdout();
     let mut pending: Vec<u8> = Vec::new();
+    // Secrets can be split across reads (farm ADR 0003 §6).
+    let mut masked = crate::mask::stream();
     let mut buf = [0u8; 4096];
     loop {
       match reader.read(&mut buf) {
@@ -489,7 +497,7 @@ impl<'i> WrappedCommand<'i> {
         Ok(n) => {
           let chunk = &buf[..n];
           if !silent {
-            let _ = stdout.write_all(chunk);
+            let _ = stdout.write_all(&masked.push(chunk));
             let _ = stdout.flush();
           }
           // Log tee: reassemble lines, strip ANSI + trailing CR per line
@@ -520,6 +528,10 @@ impl<'i> WrappedCommand<'i> {
         Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
         Err(_) => break,
       }
+    }
+    if !silent {
+      let _ = stdout.write_all(&masked.finish());
+      let _ = stdout.flush();
     }
     // Flush any trailing partial line (no terminating newline) into the log.
     if let Some(ref l) = log {

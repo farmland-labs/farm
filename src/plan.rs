@@ -13,7 +13,7 @@ mod tree;
 use std::collections::HashMap;
 use std::sync::Arc;
 use petgraph::graph::DiGraph;
-use crate::vendor::parse::{CacheConfig, TargetDecl};
+use crate::vendor::parse::{CacheConfig, ProfileDecl, TargetDecl};
 pub use hints::no_input_hint;
 pub use shared::SharedEffect;
 pub use crate::{env::CapturedEnv, stage::Stage, task::{Task as RuntimeTask, Exec}};
@@ -62,6 +62,8 @@ pub struct Plan {
     /// Targets from the `[target]` section; `None` without one (the only
     /// target is then the host). See [`crate::target`].
     pub targets: Option<Vec<TargetDecl>>,
+    /// `[profile.<name>]` sections (farm ADR 0003), in declaration order.
+    pub profiles: Vec<ProfileDecl>,
     graph: DiGraph<String, ()>,
 }
 
@@ -83,6 +85,7 @@ impl Plan {
             goals_by_operation: HashMap::new(),
             cache: None,
             targets: None,
+            profiles: Vec::new(),
             graph: DiGraph::new(),
         }
     }
@@ -95,6 +98,7 @@ impl Plan {
         plan.variants = parsed.variants;
         plan.cache = parsed.cache;
         plan.targets = parsed.targets;
+        plan.profiles = parsed.profiles;
         
         // Store both mappings for goal resolution and display
         plan.goals = parsed.goals.clone();

@@ -1,6 +1,6 @@
 # ADR 0003 — Profiles: Settings and Secrets for Effects
 
-- **Status:** Draft
+- **Status:** Draft — implemented 2026-12-24 (see Rollout)
 - **Date:** 2026-12-23 (revised 2026-12-23: review — secrets vs `.env`, keys and manifest; stale selection; Farmfile version 2)
 - **Deciders:** haai
 
@@ -61,7 +61,7 @@ env: DEPLOY_URL=https://minikube.local, KUBE_CONTEXT=minikube
 | Field | Meaning |
 | --- | --- |
 | `branches:` | Glob patterns for branch names, comma-separated or one per line, like `input:`. |
-| `env:` | Same syntax and meaning as an operation's `env:`: `NAME=value` sets a literal, a bare `NAME` takes the caller's value. |
+| `env:` | Same syntax as an operation's `env:`. Unlike there (where `env:` only feeds the key), `NAME=value` **sets** the literal in every effect's environment; a bare `NAME` keeps the caller's value. Both go into the effect key. |
 | `secret:` | Names of variables the caller must provide (§4). Never set in the Farmfile, never part of a key, masked in farm's output. |
 
 Profile names follow the goal and variant rule `[A-Za-z0-9_-]{1,128}`.
@@ -368,21 +368,36 @@ project deploys or which secrets it uses. It can always pass
 
 1. Parser: `version: 2`; `[profile.<name>]` with `branches:`, `env:`,
    `secret:`; name checks (secrets outside `secret:`, reserved names,
-   case-insensitive on Windows); `--strict` handling.
+   case-insensitive on Windows); `--strict` handling. **Done.** `env:`
+   values may now hold letters, digits and `_ - . : / @ % + = ~` (URLs,
+   paths, flags), for operations too. Characters a shell interprets
+   (`$`, quotes, backticks, `;|&<>`, parentheses, braces, globs, `#`,
+   whitespace) are refused: farm never expands a value, and a script
+   that uses one unquoted cannot be tricked into running a command.
+   Profiles and operations share one header grammar
+   (`[<keyword>.<name>]`) and one section-body loop (blank lines,
+   comments, unknown fields, invalid values); a bad name after
+   `[profile.` is a syntax error, not an unknown section.
 2. Selection: `--profile`, branch (git, `FARM_BRANCH` when detached),
    `FARM_PROFILE` as fallback, then `default`; `--profile default`
    against a Farmfile without profiles; ambiguity and contradiction
-   refusals;
-   `.env` deny list; shown by `farm plan` / `farm run`.
+   refusals; `.env` deny list; shown by `farm plan` / `farm run`.
+   **Done.**
 3. Effects: refusal without a declared profile, environment for effects
    and probes, secret check before the run (including the tracked-`.env`
-   check), secrets removed from operations.
+   check), secrets removed from operations. **Done.** A run that contains
+   an effect fails before anything executes when the selection is
+   refused. Operations get exactly farm's environment map (inherited
+   variables are cleared first), so a removed secret cannot come back.
 4. Keys, records, manifest: profile in the slot, profile `env:` in the
    declared environment, secrets excluded from manifest capture.
+   **Done.**
 5. Masking in farm's log and terminal output, with carry-over in the PTY
-   relay.
-6. Structure schema 4 with `profiles`.
+   relay. **Done.** The relay holds back only an end of a chunk that can
+   start a secret, so prompts still show at once.
+6. Structure schema 4 with `profiles`. **Done.**
 7. README: profiles section, the deploy example with two profiles.
+   **Done.**
 
 TODO: decide whether `branches:` should also match tags (`tags:`), for
 release builds started from a tag.

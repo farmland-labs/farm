@@ -110,6 +110,9 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
     
     // Create executor with current directory as workspace
     let workspace = std::env::current_dir()?;
+    // Profile (farm ADR 0003): --profile, else the branch, else FARM_PROFILE,
+    // else the declared `default`.
+    let profile = farm::profile::select_for_run(&plan.profiles, args.profile.as_deref(), &workspace);
     let executor = match args.farm_dir {
         Some(farm_dir) => farm::engine::Executor::with_farm_dir(workspace, farm_dir),
         None => farm::engine::Executor::new(workspace),
@@ -153,6 +156,7 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
         interactive,
         build_id: args.build_id.as_deref(),
         effects,
+        profile: Some(&profile),
     };
     match executor.execute_plan(&plan, &goal, &variant, &platform, &opts) {
         Ok(result) => {

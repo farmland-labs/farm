@@ -62,9 +62,12 @@ where
         .collect()
 }
 
-/// Capture the build-relevant variables of the current process.
-pub fn capture_process_env() -> BTreeMap<String, String> {
-    capture(std::env::vars())
+/// Capture the build-relevant variables of the current process, leaving
+/// out `secrets` (a profile's declared secrets, farm ADR 0003 §5) whatever
+/// their name: not even a digest of a secret is recorded.
+pub fn capture_process_env(secrets: &[String]) -> BTreeMap<String, String> {
+    let is_secret = |k: &str| secrets.iter().any(|s| crate::vendor::parse::parser::same_variable(k, s));
+    capture(std::env::vars().filter(|(k, _)| !is_secret(k)))
 }
 
 /// Remove every `FARM_BUDDY_*` variable from this process, so neither the

@@ -1,22 +1,40 @@
-version: 1
+version: 2
 
 [goal]
-build:         build
-test:          test
-audit:         audit
-darwin:        build-darwin-native
-linux:         build-linux-podman
-windows:       build-windows-podman
-all:           build-all
-clean:         clean
+build
+test
+audit
+darwin:     build-darwin-native
+linux:      build-linux-podman
+windows:    build-windows-podman
+all:        build-all
+bundle
+clean
+
+
+[profile.development]
+branches: dev/*
+secret: PARCEL_ACCESS_KEY_ID, PARCEL_SECRET_ACCESS_KEY
+env:
+    PARCEL_ENDPOINT_URL=http://api.minio.farm.haai.land:80
+    PARCEL_REGION=eu-central-1
+    PARCEL_BUCKET=staging
+
+
+[profile.staging]
+branches: master
+secret: PARCEL_ACCESS_KEY_ID, PARCEL_SECRET_ACCESS_KEY
+env:
+    PARCEL_ENDPOINT_URL=http://api.minio.farm.haai.land:80
+    PARCEL_REGION=eu-central-1
+    PARCEL_BUCKET=staging
 
 
 // ----------------------------------------------------------------------
 // `audit` — dependency checks: known vulnerabilities and yanked crates
 // (`cargo audit`), licenses and sources (`cargo deny check`, see
 // `deny.toml`). Needs `cargo install --locked cargo-audit cargo-deny`.
-// No inputs or outputs, so it is never cached: the advisory database
-// changes without any file here changing. `build-all` runs it first.
+// No inputs or outputs, so it is never cached.
 [operation.audit]
 help: Check known vulnerabilities, yanked crates, license and sources etc.
 work: cargo audit && cargo deny check
@@ -43,30 +61,30 @@ input: **/Cargo.toml, **/*.rs
 [.build-linux-amd64-podman]
 work:
     mkdir -p dist/linux-x86_64
-    && podman build
-        --platform linux/amd64
-        --build-arg TARGETARCH=amd64
-        -t farm-builder-amd64
+    podman build \
+        --platform linux/amd64 \
+        --build-arg TARGETARCH=amd64 \
+        -t farm-builder-amd64 \
         .
-    && id=$(podman create farm-builder-amd64)
-    && podman cp "$id:/farm" dist/linux-x86_64/farm
-    && podman rm "$id"
-input: Dockerfile, .dockerignore, Cargo.toml, Cargo.lock, src/**/*.rs
+    id=$(podman create farm-builder-amd64)
+    podman cp "$id:/farm" dist/linux-x86_64/farm
+    podman rm "$id"
+input: Dockerfile, .dockerignore, Cargo.toml, Cargo.lock, build.rs, src/**/*.rs
 output: dist/linux-x86_64/farm
 
 
 [.build-linux-arm64-podman]
 work:
     mkdir -p dist/linux-aarch64
-    && podman build
-        --platform linux/arm64
-        --build-arg TARGETARCH=arm64
-        -t farm-builder-arm64
+    podman build \
+        --platform linux/arm64 \
+        --build-arg TARGETARCH=arm64 \
+        -t farm-builder-arm64 \
         .
-    && id=$(podman create farm-builder-arm64)
-    && podman cp "$id:/farm" dist/linux-aarch64/farm
-    && podman rm "$id"
-input: Dockerfile, .dockerignore, Cargo.toml, Cargo.lock, src/**/*.rs
+    id=$(podman create farm-builder-arm64)
+    podman cp "$id:/farm" dist/linux-aarch64/farm
+    podman rm "$id"
+input: Dockerfile, .dockerignore, Cargo.toml, Cargo.lock, build.rs, src/**/*.rs
 output: dist/linux-aarch64/farm
 
 
@@ -87,13 +105,14 @@ work: echo "build all linux targets with podman"
 // Both targets cross-link fine from either Apple-Silicon or Intel
 // hosts (Xcode supplies the universal SDK), so a single Mac
 // produces both `darwin-x86_64/farm` and `darwin-aarch64/farm`.
-// ----------------------------------------------------------------------
 [.build-darwin-amd64-native]
 work:
     rustup target add x86_64-apple-darwin
-    && cargo build --release --bin farm --target x86_64-apple-darwin
-    && mkdir -p dist/darwin-x86_64
-    && cp ./target/x86_64-apple-darwin/release/farm dist/darwin-x86_64/farm
+    cargo build --release --locked --bin farm --target x86_64-apple-darwin
+    mkdir -p dist/darwin-x86_64
+    # cargo's target dir: farm/target standalone, the workspace's inside farmland
+    t=$(cargo metadata --format-version 1 --no-deps 2>/dev/null | jq -r '.target_directory')
+    cp "$t/x86_64-apple-darwin/release/farm" dist/darwin-x86_64/farm
 input: **/Cargo.toml, **/*.rs
 output: dist/darwin-x86_64/farm
 
@@ -101,9 +120,11 @@ output: dist/darwin-x86_64/farm
 [.build-darwin-arm64-native]
 work:
     rustup target add aarch64-apple-darwin
-    && cargo build --release --bin farm --target aarch64-apple-darwin
-    && mkdir -p dist/darwin-aarch64
-    && cp ./target/aarch64-apple-darwin/release/farm dist/darwin-aarch64/farm
+    cargo build --release --locked --bin farm --target aarch64-apple-darwin
+    mkdir -p dist/darwin-aarch64
+    # cargo's target dir: farm/target standalone, the workspace's inside farmland
+    t=$(cargo metadata --format-version 1 --no-deps 2>/dev/null | jq -r '.target_directory')
+    cp "$t/aarch64-apple-darwin/release/farm" dist/darwin-aarch64/farm
 input: **/Cargo.toml, **/*.rs
 output: dist/darwin-aarch64/farm
 
@@ -125,18 +146,17 @@ work: echo "buils darwin-amd64 + darwin-arm64"
 //
 // Aarch64 Windows is not built today (cargo-xwin supports it; add
 // a sibling operation if a Surface-Pro-X user shows up).
-// ----------------------------------------------------------------------
 [.build-windows-amd64-podman]
 work:
     mkdir -p dist/windows-x86_64
-    && podman build
-        -f Dockerfile.windows
-        -t farm-builder-windows-amd64
+    podman build \
+        -f Dockerfile.windows \
+        -t farm-builder-windows-amd64 \
         .
-    && id=$(podman create farm-builder-windows-amd64)
-    && podman cp "$id:/farm.exe" dist/windows-x86_64/farm.exe
-    && podman rm "$id"
-input: Dockerfile.windows, .dockerignore, Cargo.toml, Cargo.lock, src/**/*.rs
+    id=$(podman create farm-builder-windows-amd64)
+    podman cp "$id:/farm.exe" dist/windows-x86_64/farm.exe
+    podman rm "$id"
+input: Dockerfile.windows, .dockerignore, Cargo.toml, Cargo.lock, build.rs, src/**/*.rs
 output: dist/windows-x86_64/farm.exe
 
 
@@ -153,7 +173,6 @@ work: echo "build all windows targets with podman"
 // SDK that isn't present). The `dist/` layout produced here is
 // exactly what `scripts/release-stage.sh` and
 // `terraform/console/upload-install-binaries.sh` consume.
-// ----------------------------------------------------------------------
 [.build-all]
 help: Build all release targets native and in podman
 after:
@@ -162,6 +181,14 @@ after:
     build-linux-podman
     build-windows-podman
 work: echo "build all targets"
+
+
+[effect.bundle]
+help: deploy to k8s
+after: build-all
+env: PARCEL_ENDPOINT_URL, PARCEL_REGION, PARCEL_BUCKET
+work: parcel send -d dist --name farm-bundle-${FARM_VARIANT} --author farm-bot --description farm-binaries
+input: dist/
 
 
 [.clean]

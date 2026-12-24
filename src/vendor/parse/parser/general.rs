@@ -10,6 +10,35 @@ use nom::Parser;
 
 use super::utils::line_until_end;
 
+/// A name in a section header or a list of names: letters, digits, `_`
+/// and `-`.
+pub fn identifier(input: &str) -> IResult<&str, &str> {
+    nom::bytes::complete::take_while1(|c: char| c.is_alphanumeric() || c == '_' || c == '-')(input)
+}
+
+/// The end of a named section header: `<name>]` and the line ending.
+pub fn header_name(input: &str) -> IResult<&str, &str> {
+    terminated(identifier, (nom::character::complete::char(']'), line_ending)).parse(input)
+}
+
+/// The start of a named section header: `[<keyword>.`.
+pub fn header_keyword<'a>(keyword: &'static str, input: &'a str) -> IResult<&'a str, ()> {
+    let (input, _) = (nom::character::complete::char('['), tag(keyword), nom::character::complete::char('.')).parse(input)?;
+    Ok((input, ()))
+}
+
+/// A named section header, `[<keyword>.<name>]`: the name.
+///
+/// # Examples
+/// ```text
+///     "[effect.deploy]"   =>  "deploy"
+///     "[profile.prod]"    =>  "prod"
+/// ```
+pub fn named_section_header<'a>(keyword: &'static str, input: &'a str) -> IResult<&'a str, &'a str> {
+    let (input, _) = header_keyword(keyword, input)?;
+    header_name(input)
+}
+
 /// `version_line` parses the version tag followed by a number and a newline.
 /// 
 /// # Examples
@@ -320,6 +349,18 @@ pub enum EnvValue {
     Capture,
 }
 
+/// Characters an `env:` value may contain: letters, digits and
+/// `_ - . : / @ % + = ~`. Enough for URLs, paths, versions and flags
+/// (`https://host:6443/api`, `-O2`, `1.75`), and nothing a shell
+/// interprets: no `$`, quotes, backticks, `\`, `;`, `|`, `&`, `<`, `>`,
+/// parentheses, braces, globs, `#` or whitespace. farm never expands a
+/// value, but a script that uses one unquoted then cannot be tricked into
+/// running a command. `,` separates values.
+/// TODO: a quoted form for values that need more.
+pub fn is_env_value_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '/' | '@' | '%' | '+' | '=' | '~')
+}
+
 /// `env_line` parses environment declarations for cache key computation.
 /// Supports both explicit values and environment capture.
 /// 
@@ -338,7 +379,7 @@ pub fn env_line(input: &str) -> IResult<&str, std::collections::HashMap<String, 
     let (input, _) = tag("env:")(input)?;
     
     let key_chars = |c: char| c.is_alphanumeric() || c == '_';
-    let value_chars = |c: char| c.is_alphanumeric() || c == '_' || c == '-' || c == '.';
+    let value_chars = is_env_value_char;
     
     // Peek: check if next non-space character is newline (multi-line) or content (single-line)
     let trimmed = input.trim_start_matches(' ').trim_start_matches('\t');
@@ -435,7 +476,7 @@ pub fn env_line(input: &str) -> IResult<&str, std::collections::HashMap<String, 
 }
 
 /// Helper to parse a list field (inputs/outputs) that supports single-line or multi-line format.
-fn parse_list_field<'a>(field_tag: &str, input: &'a str) -> IResult<&'a str, Vec<String>> {
+pub(crate) fn parse_list_field<'a>(field_tag: &str, input: &'a str) -> IResult<&'a str, Vec<String>> {
     use nom::bytes::complete::take_while1;
     use nom::character::complete::char;
     use nom::combinator::{opt, recognize};
@@ -820,6 +861,24 @@ mod tests {
             output_line(input),
             Ok(("", vec!["target/release/**".into(), "dist/".into()]))
         );
+    }
+
+    #[test]
+    fn test_env_line_values_may_be_urls() {
+        let (_, env) = env_line("env: URL=https://user@k8s.example.com:6443/x%20y, FLAGS=-O2+lto=on~1, REGION\n").unwrap();
+        assert_eq!(env.get("URL"), Some(&EnvValue::Explicit("https://user@k8s.example.com:6443/x%20y".into())));
+        assert_eq!(env.get("FLAGS"), Some(&EnvValue::Explicit("-O2+lto=on~1".into())));
+        assert_eq!(env.get("REGION"), Some(&EnvValue::Capture));
+        let (_, env) = env_line("env:\n    URL=https://k8s.example.com/api\n").unwrap();
+        assert_eq!(env.get("URL"), Some(&EnvValue::Explicit("https://k8s.example.com/api".into())));
+    }
+
+    #[test]
+    fn test_env_line_values_have_no_shell_characters() {
+        for value in ["$(id)", "`id`", "a;b", "a|b", "a&b", "a>b", "'a'", "\"a\"", "a\\b", "${X}", "a*", "a?b", "a#b"] {
+            assert!(env_line(&format!("env: A={value}\n")).is_err(), "single line: {value}");
+            assert!(env_line(&format!("env:\n    A={value}\n")).is_err(), "multi-line: {value}");
+        }
     }
 
     #[test]

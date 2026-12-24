@@ -8,7 +8,7 @@ use crate::cmd::structure;
 use farm::vendor::log::info;
 use colored::*;
 
-pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, format: String, verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, format: String, verbose: bool, profile: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     // Machine output for untrusted Farmfiles: own reading and checks.
     if format == "structure" {
         return handle_structure(&farmfile);
@@ -78,6 +78,7 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
             println!("   Targets:    {}", targets_val);
             println!("   Operations: {}", ops_val);
             println!("   Goals:      {}", goals_val);
+            print_profile(&plan.profiles, profile);
             println!();
             
             if verbose {
@@ -108,6 +109,7 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
             println!("   Targets:    {}", targets_val);
             println!("   Operations: {}", ops_val);
             println!("   Goals:      {}", goals_val);
+            print_profile(&plan.profiles, profile);
             println!();
             for (i, stage) in plan.operations.iter().enumerate() {
                 let depends_str = if stage.depends.is_empty() {
@@ -163,6 +165,23 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
     }
     
     Ok(())
+}
+
+/// The declared profiles and the one `farm run` would use here (farm ADR
+/// 0003 §2). Nothing without profiles and no profile asked for.
+fn print_profile(profiles: &[farm::vendor::parse::ProfileDecl], cli: Option<&str>) {
+    use farm::profile::Selection;
+    let workspace = std::env::current_dir().unwrap_or_default();
+    let run = farm::profile::select_for_run(profiles, cli, &workspace);
+    if !profiles.is_empty() {
+        let names: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
+        println!("   Profiles:   {}", names.join(", "));
+    }
+    match &run.selection {
+        Selection::Active { name, source } => println!("   Profile:    {name} ({source})"),
+        Selection::Refused(why) => println!("   Profile:    none, effects refused: {why}"),
+        Selection::None => {}
+    }
 }
 
 /// Hints for effects without `input:` (farm ADR 0002 §7) and effects
