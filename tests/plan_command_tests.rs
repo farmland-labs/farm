@@ -269,12 +269,13 @@ work: echo "testing"
     let json: serde_json::Value =
         serde_json::from_str(&result.stdout).expect("should output valid JSON");
 
-    // Names only: goals, variants, targets and effects, a schema version and the Farmfile hash
-    assert_eq!(json["schema"], 3);
+    // Names only: goals, variants, targets, effects and profiles, a schema version and the Farmfile hash
+    assert_eq!(json["schema"], 4);
     assert!(json["farmfile_hash"].as_str().unwrap().starts_with("sha256:"));
     assert_eq!(json["variants"], serde_json::json!(["debug"]));
     assert_eq!(json["goals"], serde_json::json!([{ "name": "all", "requires_host": [], "effects": [] }]));
     assert_eq!(json["effects"], serde_json::json!([]));
+    assert_eq!(json["profiles"], serde_json::json!([]));
     assert_eq!(json["targets"], serde_json::json!([]), "no [target] section");
     assert_eq!(json["unrecognised"], 0);
     assert!(json.get("operations").is_none(), "operations stay out");

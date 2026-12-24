@@ -163,11 +163,13 @@ impl LogStream {
         }
     }
 
-    /// Write one line: control characters removed (see `control_chars`).
-    /// Task output is otherwise written as it is.
+    /// Write one line: secrets masked (see `mask`), control characters
+    /// removed (see `control_chars`). Task output is otherwise written as
+    /// it is.
     fn write_line(target: Option<&SharedWriter>, line: &str) {
         if let Some(writer) = target {
-            let clean = crate::control_chars::sanitize_line(line);
+            let masked = crate::mask::line(line);
+            let clean = crate::control_chars::sanitize_line(&masked);
             if let Ok(mut guard) = writer.lock() {
                 // Best-effort: a logging I/O error must not abort the build.
                 let _ = writeln!(guard, "{}", clean);

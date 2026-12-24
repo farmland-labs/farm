@@ -12,13 +12,21 @@
 use std::path::{Path, PathBuf};
 
 /// Variables a `.env` file may never set.
+///
+/// `FARM_PROFILE` and `FARM_BRANCH` select a profile (farm ADR 0003): a
+/// committed `.env` would pin one selection on every branch.
 const DENIED_NAMES: &[&str] = &[
     "BASH_ENV",
     "ENV",
     "FARM_FARMFILE",
     "FARM_BUILD_ID",
     "FARM_CTX",
+    "FARM_PROFILE",
+    "FARM_BRANCH",
 ];
+
+/// Names [`load`] set from the file, for the secret checks of farm ADR 0003.
+static LOADED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
 /// Variable prefixes a `.env` file may never set.
 const DENIED_PREFIXES: &[&str] = &["LD_", "DYLD_", crate::env_capture::BUDDY_ENV_PREFIX];
@@ -30,6 +38,8 @@ pub struct DotenvReport {
     pub path: Option<PathBuf>,
     /// Number of variables set from the file.
     pub loaded: usize,
+    /// Names of the variables set from the file.
+    pub names: Vec<String>,
     /// Variables the file tried to set but may not.
     pub denied: Vec<String>,
     /// Error while reading or parsing the file.
@@ -64,6 +74,7 @@ pub fn load(dir: &Path) -> DotenvReport {
                 } else if std::env::var_os(&key).is_none() {
                     std::env::set_var(&key, value);
                     report.loaded += 1;
+                    report.names.push(key);
                 }
             }
             Err(e) => {
@@ -73,7 +84,26 @@ pub fn load(dir: &Path) -> DotenvReport {
         }
     }
     report.path = Some(path);
+    let _ = LOADED.set(report.names.clone());
     report
+}
+
+/// `true` when [`load`] set `name` from the `.env` file (the caller had not
+/// set it).
+pub fn loaded(name: &str) -> bool {
+    LOADED.get().is_some_and(|names| names.iter().any(|n| crate::vendor::parse::parser::same_variable(n, name)))
+}
+
+/// `true` when git tracks `<dir>/.env`. Without git, or outside a
+/// repository, farm cannot tell and answers `false`.
+pub fn is_tracked(dir: &Path) -> bool {
+    std::process::Command::new("git")
+        .args(["ls-files", "--error-unmatch", "--", ".env"])
+        .current_dir(dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 #[cfg(test)]
@@ -91,6 +121,8 @@ mod tests {
             "FARM_FARMFILE",
             "FARM_BUILD_ID",
             "FARM_CTX",
+            "FARM_PROFILE",
+            "FARM_BRANCH",
             "FARM_BUDDY_API_KEY",
         ] {
             assert!(is_denied(name), "{name} must be denied");

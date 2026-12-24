@@ -14,6 +14,11 @@
 //! change the outside world and to spot goals that share one (farm ADR
 //! 0002 §8). Only effects some goal runs are listed.
 //!
+//! Profile names are listed so a scheduler can offer and check them (farm
+//! ADR 0003 §7). Their branch patterns, `env:` values and secret names
+//! stay out: where a project deploys and which secrets it uses is not the
+//! scheduler's business.
+//!
 //! The structure does not depend on the machine that produces it: host
 //! lists and `requires_host:` are reported, never evaluated here.
 //!
@@ -34,7 +39,7 @@ use sha2::{Digest, Sha256};
 /// Version of the output format. Bump it whenever the output for the same
 /// Farmfile can change (new fields, different parsing), so consumers that
 /// cache structures by Farmfile hash know to parse again.
-pub(crate) const SCHEMA: u32 = 3;
+pub(crate) const SCHEMA: u32 = 4;
 
 /// Largest Farmfile accepted for structure output.
 pub(crate) const MAX_FARMFILE_BYTES: u64 = 256 * 1024;
@@ -61,6 +66,8 @@ pub(crate) struct Structure {
     pub goals: Vec<Goal>,
     /// Effects some goal runs, sorted by name.
     pub effects: Vec<Effect>,
+    /// `[profile.<name>]` names, sorted.
+    pub profiles: Vec<String>,
     /// Number of parts this farm did not recognise and skipped (their
     /// text is reported on stderr only). Non-zero means the structure may
     /// be incomplete, e.g. a Farmfile written for a newer farm.
@@ -172,6 +179,7 @@ pub(crate) fn structure(bytes: &[u8], plan: &ParsedPlan) -> Result<Structure, St
         targets.push(Target { name, hosts: checked_patterns(decl.hosts.iter())? });
     }
     targets.sort_by(|a, b| a.name.cmp(&b.name));
+    let profiles = checked_names("profile", plan.profiles.iter().map(|p| &p.name))?;
     Ok(Structure {
         schema: SCHEMA,
         farmfile_hash: format!("sha256:{}", hex::encode(Sha256::digest(bytes))),
@@ -179,6 +187,7 @@ pub(crate) fn structure(bytes: &[u8], plan: &ParsedPlan) -> Result<Structure, St
         targets,
         goals,
         effects,
+        profiles,
         unrecognised: plan.warnings.len(),
     })
 }
@@ -288,7 +297,7 @@ mod tests {
             Goal { name: "universal".into(), requires_host: vec!["*-aarch64".into(), "macos-*".into()], effects: vec![] },
         ]);
         let json = serde_json::to_string(&s).unwrap();
-        assert!(json.contains(r#""schema":3"#) && !json.contains("sign") && !json.contains("lipo\""), "{json}");
+        assert!(json.contains(r#""schema":4"#) && !json.contains("sign") && !json.contains("lipo\""), "{json}");
     }
 
     /// Schema 3: the effects each goal runs, and whether they have a probe;
@@ -312,6 +321,18 @@ mod tests {
         ]);
         let json = serde_json::to_string(&s).unwrap();
         for leaked in ["unused", "deployed-version", "smoke", "deploy.sh"] {
+            assert!(!json.contains(leaked), "{leaked} in {json}");
+        }
+    }
+
+    #[test]
+    fn profile_names_only() {
+        let content = "version: 2\n\n[profile.production]\nbranches: master\nenv: DEPLOY_URL=https://prod.example.com\n\
+            secret: KUBE_TOKEN\n\n[profile.default]\n\n[goal]\ndeploy\n\n[effect.deploy]\nwork: ./deploy.sh\n";
+        let s = structure(content.as_bytes(), &parse(content)).unwrap();
+        assert_eq!(s.profiles, vec!["default", "production"]);
+        let json = serde_json::to_string(&s).unwrap();
+        for leaked in ["master", "DEPLOY_URL", "prod.example.com", "KUBE_TOKEN"] {
             assert!(!json.contains(leaked), "{leaked} in {json}");
         }
     }

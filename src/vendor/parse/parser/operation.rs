@@ -2,13 +2,13 @@
 
 use nom::IResult;
 use nom::Parser;
-use nom::bytes::complete::{tag, take_while1};
+use nom::bytes::complete::tag;
 use nom::character::complete::{char, line_ending};
 use nom::sequence::{delimited, preceded, terminated};
 use nom::combinator::opt;
 
-use super::general::{work_line, probe_line, after_line, help_line, plugin_comment_line, comment_line, input_line, output_line, env_line, requires_host_line};
-use super::lenient::{self, Skipped};
+use super::general::{identifier, named_section_header, work_line, probe_line, after_line, help_line, plugin_comment_line, input_line, output_line, env_line, requires_host_line};
+use super::lenient::Skipped;
 use crate::vendor::parse::task::Task;
 use crate::vendor::parse::plan::Operation;
 
@@ -41,15 +41,12 @@ fn parse_and_skip_variant_line(input: &str) -> IResult<&str, ()> {
 ///     ".build"    =>  "build"
 /// ```
 pub fn operation_tag(input: &str) -> IResult<&str, String> {
-    // Define identifier pattern: alphanumeric, underscore, hyphen
-    let identifier = || take_while1(|c: char| c.is_alphanumeric() || c == '_' || c == '-');
-
     // Short form: `.name`
-    if let Ok((input, name)) = preceded(tag("."), identifier()).parse(input) {
+    if let Ok((input, name)) = preceded(tag("."), identifier).parse(input) {
         return Ok((input, name.to_string()));
     }
 
-    let name = preceded(tag("."), identifier());
+    let name = preceded(tag("."), identifier);
     let (input, (_, tag_name)) = (tag("operation"), opt(name)).parse(input)?;
     match tag_name {
         Some(name) => Ok((input, name.to_string())),
@@ -71,21 +68,10 @@ pub fn operation_header(input: &str) -> IResult<&str, String> {
     Ok((input, name.to_string()))
 }
 
-/// `effect_tag` parses the tag of an effect: `effect.` followed by a name.
-/// An effect always has a name and has no short form (farm ADR 0002).
-///
-/// # Examples
-/// ```text
-///     "effect.deploy"  =>  "deploy"
-/// ```
-pub fn effect_tag(input: &str) -> IResult<&str, String> {
-    let identifier = take_while1(|c: char| c.is_alphanumeric() || c == '_' || c == '-');
-    let (input, name) = preceded(tag("effect."), identifier).parse(input)?;
-    Ok((input, name.to_string()))
-}
-
 /// The header of an operation or effect section: the label, and `true`
-/// for an effect.
+/// for an effect. An effect header is a named section header,
+/// `[effect.<name>]`: an effect always has a name and has no short form
+/// (farm ADR 0002).
 ///
 /// # Examples
 /// ```text
@@ -93,8 +79,8 @@ pub fn effect_tag(input: &str) -> IResult<&str, String> {
 ///     "[effect.deploy]"   =>  ("deploy", true)
 /// ```
 fn section_header(input: &str) -> IResult<&str, (String, bool)> {
-    if let Ok((input, name)) = terminated(delimited(char('['), effect_tag, char(']')), line_ending).parse(input) {
-        return Ok((input, (name, true)));
+    if let Ok((input, name)) = named_section_header("effect", input) {
+        return Ok((input, (name.to_string(), true)));
     }
     let (input, name) = operation_header(input)?;
     Ok((input, (name, false)))
@@ -146,133 +132,81 @@ pub(crate) fn operation_section(input: &str) -> IResult<&str, (Operation, Vec<Sk
     let mut operation = Operation::new(label.clone());
     operation.effect = effect;
     
-    // Parse body lines until we hit another section or EOF
-    let mut remaining = input;
-    
     // Track whether we've started parsing the operation body (work lines)
     let mut has_work_lines = false;
 
-    let mut skipped = Vec::new();
-    
-    loop {
-        // Try to parse each type of line
-        if let Ok((new_input, shell)) = work_line(remaining) {
+    // The body ends at the next section, a `//!` decorator for the next
+    // operation, or EOF; blank lines, comments, unknown fields and the
+    // invalid-value rule are the same for every section (see `lenient`).
+    let what = format!("operation '{}'", operation.label);
+    let (remaining, skipped) = super::lenient::section_body(input, KNOWN_FIELDS, &what, |line| {
+        if let Ok((new_input, shell)) = work_line(line) {
             operation.tasks.push(Task::shell(shell));
-            remaining = new_input;
             has_work_lines = true;
-            continue;
-        }
-        
-        // Parse the probe of an effect (checked against `effect` by the plan)
-        if let Ok((new_input, probe)) = probe_line(remaining) {
-            operation.probe = Some(probe);
-            remaining = new_input;
-            continue;
+            return Some(new_input);
         }
 
-        if let Ok((new_input, deps)) = after_line(remaining) {
+        // Parse the probe of an effect (checked against `effect` by the plan)
+        if let Ok((new_input, probe)) = probe_line(line) {
+            operation.probe = Some(probe);
+            return Some(new_input);
+        }
+
+        if let Ok((new_input, deps)) = after_line(line) {
             operation.depends = deps;
-            remaining = new_input;
-            continue;
+            return Some(new_input);
         }
 
         // Parse help line (short description shown in `farm plan` and completions)
-        if let Ok((new_input, help)) = help_line(remaining) {
+        if let Ok((new_input, help)) = help_line(line) {
             operation.help = Some(help);
-            remaining = new_input;
-            continue;
+            return Some(new_input);
         }
-        
+
         // Parse input line (for cache key computation)
-        if let Ok((new_input, inputs)) = input_line(remaining) {
+        if let Ok((new_input, inputs)) = input_line(line) {
             operation.inputs = inputs;
-            remaining = new_input;
-            continue;
+            return Some(new_input);
         }
-        
+
         // Parse output line
-        if let Ok((new_input, outputs)) = output_line(remaining) {
+        if let Ok((new_input, outputs)) = output_line(line) {
             operation.outputs = outputs;
-            remaining = new_input;
-            continue;
+            return Some(new_input);
         }
-        
+
         // Parse the host pattern this operation needs
-        if let Ok((new_input, pattern)) = requires_host_line(remaining) {
+        if let Ok((new_input, pattern)) = requires_host_line(line) {
             operation.requires_host = Some(pattern);
-            remaining = new_input;
-            continue;
+            return Some(new_input);
         }
 
         // Parse env line (for cache key computation)
-        if let Ok((new_input, env)) = env_line(remaining) {
+        if let Ok((new_input, env)) = env_line(line) {
             operation.declared_env = env;
-            remaining = new_input;
-            continue;
+            return Some(new_input);
         }
-        
+
         // Parse inline plugin directive comments (only before work lines start)
         // This prevents consuming decorator comments that belong to the next operation
         if !has_work_lines {
-            if let Ok((new_input, (plugin_name, key, value))) = plugin_comment_line(remaining) {
+            if let Ok((new_input, (plugin_name, key, value))) = plugin_comment_line(line) {
                 operation.plugin_metadata
                     .entry(plugin_name)
                     .or_default()
                     .insert(key, value);
-                remaining = new_input;
-                continue;
+                return Some(new_input);
             }
         }
-        
+
         // Skip variant lines (variant are ignored at operation level)
-        if let Ok((new_input, _)) = parse_and_skip_variant_line(remaining) {
-            remaining = new_input;
-            continue;
-        }
-        
-        // Skip empty lines
-        if let Ok((new_input, _)) = line_ending::<&str, nom::error::Error<&str>>(remaining) {
-            remaining = new_input;
-            continue;
+        if let Ok((new_input, _)) = parse_and_skip_variant_line(line) {
+            return Some(new_input);
         }
 
-        // Skip whitespace-only lines
-        if !remaining.is_empty() && lenient::first_line(remaining).trim().is_empty() {
-            remaining = remaining.find('\n').map(|i| &remaining[i + 1..]).unwrap_or("");
-            continue;
-        }
+        None
+    })?;
 
-        // Skip whole-line comments (`//`, `#`) inside the body
-        if let Ok((new_input, _)) = comment_line(remaining) {
-            remaining = new_input;
-            continue;
-        }
-
-        // Next section, a decorator for the next operation, or EOF
-        if lenient::at_section_end(remaining) {
-            break;
-        }
-
-        // A known field that did not parse above has an invalid value: the
-        // file violates syntax this parser knows, which is a hard error.
-        let field = lenient::field_name(remaining);
-        if field.is_some_and(|f| KNOWN_FIELDS.contains(&f)) {
-            return Err(nom::Err::Failure(nom::error::Error::new(remaining, nom::error::ErrorKind::Verify)));
-        }
-
-        // Anything else is unknown (newer/older Farmfile or corrupted): skip it
-        // together with its indented continuation lines.
-        let message = match field {
-            Some(f) => format!("unknown field '{}' in operation '{}'", f, operation.label),
-            None if remaining.starts_with([' ', '\t']) => format!(
-                "unexpected indented line '{}' in operation '{}'", lenient::excerpt(remaining), operation.label
-            ),
-            None => format!("unrecognised line '{}' in operation '{}'", lenient::excerpt(remaining), operation.label),
-        };
-        skipped.push(Skipped::new(remaining, message));
-        remaining = lenient::skip_line_and_continuation(remaining);
-    }
-    
     Ok((remaining, (operation, skipped)))
 }
 

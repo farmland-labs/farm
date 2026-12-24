@@ -19,6 +19,7 @@ mod goal;
 mod cache;
 mod env;
 mod target;
+mod profile;
 mod error;
 mod lenient;
 
@@ -28,12 +29,14 @@ use goal::goal_section;
 use cache::cache_section;
 use env::env_section;
 use target::target_section;
+use profile::{profile_section, validate_profile};
 use general::{comment_line, plugin_comment_line};
 use crate::vendor::parse::Plan;
 
 pub use error::{ParseError, ParseErrorKind, ParseResultExt};
 pub use lenient::ParseWarning;
 pub use general::EnvValue;
+pub use profile::{branch_matches, same_variable};
 
 /// Parse a Farmland Farmfile into an operation `Plan`
 ///
@@ -72,11 +75,14 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
     let (mut remaining, version) = general::version_line.parse(remaining)
         .map_err(|e| error::convert_nom_error(input, e))?;
     
-    if version != 1 {
+    // Version 2 adds `[profile.…]` (farm ADR 0003). A farm without profiles
+    // refuses version 2 instead of skipping them and deploying without one.
+    if version != 1 && version != 2 {
         return Err(ParseError::invalid_version(input, input, Some(version.to_string())));
     }
 
     let mut plan = Plan::new();
+    plan.version = version;
     
     // Accumulator for plugin comments that precede operations
     let mut pending_plugin_metadata: std::collections::HashMap<String, std::collections::HashMap<String, String>> = 
@@ -139,6 +145,28 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
             remaining = new_input;
             made_progress = true;
             // The [target] section doesn't consume plugin metadata
+        } else if let Some((new_input, (profile, profile_skipped))) = section_or_error(input, profile_section(remaining))? {
+            validate_profile(&profile).map_err(|e| ParseError::generic(input, remaining, e))?;
+            debug!("Parsed profile section: {:?}", profile.name);
+            if version < 2 {
+                return Err(ParseError::generic(
+                    input,
+                    remaining,
+                    format!("[profile.{}] needs 'version: 2' at the top of the Farmfile", profile.name),
+                ));
+            }
+            if plan.profile(&profile.name).is_some() {
+                return Err(ParseError::generic(
+                    input,
+                    remaining,
+                    format!("Duplicate profile '{}'", profile.name),
+                ));
+            }
+            plan.profiles.push(profile);
+            skipped.extend(profile_skipped);
+            remaining = new_input;
+            made_progress = true;
+            // Profiles don't consume plugin metadata
         } else if let Ok((new_input, (variant, variant_skipped))) = variant_section(remaining) {
             debug!("Parsed variant section: {:?}", variant);
             plan.add_variants(variant)
@@ -192,15 +220,7 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
                     made_progress = true;
                 }
                 // A known field with an invalid value: the file violates known syntax
-                Err(nom::Err::Failure(e)) => {
-                    let field = lenient::field_name(e.input).unwrap_or("field");
-                    return Err(ParseError::invalid_syntax(
-                        input,
-                        e.input,
-                        format!("a valid '{}:' value", field),
-                        lenient::first_line(e.input).to_string(),
-                    ));
-                }
+                Err(nom::Err::Failure(e)) => return Err(syntax_error(input, e.input)),
                 Err(_) => {}
             }
         }
@@ -230,6 +250,8 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
             "the [target] section lists no targets; list at least one, or remove it to build for the host only".to_string(),
         ));
     }
+
+    check_secret_names(&plan).map_err(|e| ParseError::generic(input, input, e))?;
 
     // One pass for all line numbers: a Farmfile can skip many parts.
     let lines = error::lines_of(input, skipped.iter().map(|s| s.at));
@@ -281,9 +303,104 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
     Ok(plan)
 }
 
+/// The section a section parser found, `None` when `result` is not that
+/// kind of section, or the error for known syntax it violates.
+fn section_or_error<'a, T>(
+    input: &'a str,
+    result: nom::IResult<&'a str, T>,
+) -> Result<Option<(&'a str, T)>, ParseError> {
+    match result {
+        Ok(found) => Ok(Some(found)),
+        Err(nom::Err::Failure(e)) => Err(syntax_error(input, e.input)),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The error for known syntax violated at `at`: a field with an invalid
+/// value, or a section header with an invalid name.
+fn syntax_error(input: &str, at: &str) -> ParseError {
+    let expected = match lenient::field_name(at) {
+        Some(field) => format!("a valid '{field}:' value"),
+        None => "a valid section name ([A-Za-z0-9_-])".to_string(),
+    };
+    ParseError::invalid_syntax(input, at, expected, lenient::first_line(at).to_string())
+}
+
+/// A declared secret may appear nowhere else: `[env]` or a profile's
+/// `env:` would put it into the Farmfile, an operation's `env:` or
+/// `[cache] env_key` would hash it into a key (farm ADR 0003 §1).
+fn check_secret_names(plan: &Plan) -> Result<(), String> {
+    for secret in plan.secret_names() {
+        let same = |name: &String| same_variable(name, secret);
+        let place = if plan.globals.keys().any(same) {
+            Some("[env]".to_string())
+        } else if let Some(op) = plan.operations.iter().find(|op| op.declared_env.keys().any(same)) {
+            Some(format!("the env: of '{}'", op.label))
+        } else if let Some(p) = plan.profiles.iter().find(|p| p.env.keys().any(same)) {
+            Some(format!("the env: of profile '{}'", p.name))
+        } else if plan.cache.as_ref().is_some_and(|c| c.env_key.iter().any(same) || c.env_command.keys().any(same)) {
+            Some("[cache]".to_string())
+        } else {
+            None
+        };
+        if let Some(place) = place {
+            return Err(format!(
+                "'{secret}' is a declared secret and may not appear in {place}: secrets never go into the Farmfile or a key"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_profiles_need_version_2() {
+        let input = "version: 2\n\n[profile.default]\n\n[profile.production]\nbranches: master\nsecret: KUBE_TOKEN\n\n[effect.deploy]\nwork: ./deploy.sh\n";
+        let plan = parse_plan(input).unwrap();
+        assert_eq!(plan.version, 2);
+        assert_eq!(plan.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), vec!["default", "production"]);
+        assert!(plan.profile("production").unwrap().matches("master"));
+
+        let err = parse_plan("version: 1\n\n[profile.default]\n").unwrap_err();
+        assert!(err.to_string().contains("needs 'version: 2'"), "{err}");
+        assert!(parse_plan("version: 2\n\n[.b]\nwork: make\n").is_ok(), "version 2 without profiles");
+        assert!(parse_plan("version: 3\n").is_err());
+    }
+
+    #[test]
+    fn test_bad_profile_header_and_shell_characters_are_errors() {
+        let err = parse_plan("version: 2\n\n[profile.a b]\n").unwrap_err().to_string();
+        assert!(err.contains("a valid section name"), "{err}");
+        let err = parse_plan("version: 2\n\n[profile.p]\nenv: URL=https://x/$(id)\n").unwrap_err().to_string();
+        assert!(err.contains("a valid 'env:' value"), "{err}");
+        let err = parse_plan("version: 1\n\n[.b]\nenv: CC=`id`\nwork: make\n").unwrap_err().to_string();
+        assert!(err.contains("a valid 'env:' value"), "operations too: {err}");
+    }
+
+    #[test]
+    fn test_duplicate_profiles_are_an_error() {
+        let err = parse_plan("version: 2\n\n[profile.a]\n[profile.a]\n").unwrap_err();
+        assert!(err.to_string().contains("Duplicate profile 'a'"), "{err}");
+    }
+
+    #[test]
+    fn test_secrets_appear_nowhere_else() {
+        let base = "version: 2\n\n[profile.p]\nsecret: TOKEN\n\n";
+        for extra in [
+            "[env]\nTOKEN=x\n",
+            "[.b]\nenv: TOKEN\nwork: make\n",
+            "[effect.d]\nenv: TOKEN=x\nwork: ./d.sh\n",
+            "[profile.q]\nenv: TOKEN\n",
+            "[cache]\nenv_key:\n    TOKEN\n",
+        ] {
+            let err = parse_plan(&format!("{base}{extra}")).unwrap_err();
+            assert!(err.to_string().contains("'TOKEN' is a declared secret"), "{extra}: {err}");
+        }
+        assert!(parse_plan(&format!("{base}[.b]\nenv: OTHER\nwork: make\n")).is_ok());
+    }
 
     #[test]
     fn test_parse_plan_with_effect() {
@@ -404,13 +521,13 @@ work: make deploy
 
     #[test]
     fn test_parse_invalid_version() {
-        let input = "version: 2\n";
+        let input = "version: 3\n";
         let result = parse_plan(input);
         
         assert!(result.is_err());
         let error = result.unwrap_err();
         let error_string = format!("{}", error);
-        assert!(error_string.contains("Invalid version '2'"));
+        assert!(error_string.contains("Invalid version '3'"));
     }
 
     #[test]
@@ -896,7 +1013,7 @@ work: make
 
     #[test]
     fn test_lenient_unsupported_version_is_still_error() {
-        assert!(parse_plan("version: 2\n[.build]\nwork: make\n").is_err());
+        assert!(parse_plan("version: 3\n[.build]\nwork: make\n").is_err());
     }
 
     #[test]

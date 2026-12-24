@@ -58,6 +58,24 @@ RUN rustup target add x86_64-pc-windows-msvc
 
 WORKDIR /src
 
+# XWIN_ACCEPT_LICENSE: required since the SDK download triggers
+# the MS license-acceptance prompt under interactive use. In CI
+# we accept upfront — this is the MSVC redistributable license
+# that Microsoft explicitly permits for cross-compile use.
+ENV XWIN_ACCEPT_LICENSE=1
+
+# Dependencies first, in their own layer (as in Dockerfile): built against
+# stub sources from the manifest and lockfile only, so a source change
+# reuses this layer, the Windows SDK download included. `--locked`: a stale
+# lockfile fails here instead of being re-resolved silently.
+COPY Cargo.toml Cargo.lock build.rs ./
+RUN mkdir -p src/bin/farm benches && \
+    echo > src/lib.rs && \
+    echo 'fn main() {}' > src/bin/farm/main.rs && \
+    echo 'fn main() {}' > benches/cache_bench.rs && \
+    cargo xwin build --release --locked --target x86_64-pc-windows-msvc --bin farm && \
+    rm -rf src benches
+
 # Copy the entire farm/ context as the directory is self-contained.
 COPY . .
 
@@ -66,14 +84,13 @@ COPY . .
 # reuse it (a docker layer cache hit on this line skips re-builds
 # entirely if the source hasn't changed).
 #
-# XWIN_ACCEPT_LICENSE: required since the SDK download triggers
-# the MS license-acceptance prompt under interactive use. In CI
-# we accept upfront — this is the MSVC redistributable license
-# that Microsoft explicitly permits for cross-compile use.
-ENV XWIN_ACCEPT_LICENSE=1
-
-RUN cargo xwin build \
+# Drop what the stub build left of farm itself (its fingerprints would
+# look fresh to cargo) before building the real sources.
+RUN T=target/x86_64-pc-windows-msvc/release && \
+    rm -rf $T/.fingerprint/farm-* $T/build/farm-* $T/deps/farm-* $T/deps/libfarm-* && \
+    cargo xwin build \
         --release \
+        --locked \
         --target x86_64-pc-windows-msvc \
         --bin farm \
     && cp /src/target/x86_64-pc-windows-msvc/release/farm.exe /farm.exe
