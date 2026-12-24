@@ -27,6 +27,9 @@ pub const MAX_CTX_NAME_LEN: usize = 64;
 /// Maximum length of a field name, in bytes.
 pub const MAX_FIELD_NAME_LEN: usize = 64;
 
+/// Maximum length of a profile name, in bytes.
+pub const MAX_PROFILE_NAME_LEN: usize = 128;
+
 /// A rejected identifier. The offending value is not included, so the
 /// error is safe to log and to send back to the requester.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,6 +167,22 @@ pub fn validate_field_name(value: &str) -> Result<(), IdentError> {
     )
 }
 
+/// Validate a profile name (`farm run --profile`): `[A-Za-z0-9_-]`, at
+/// most [`MAX_PROFILE_NAME_LEN`] bytes, not starting with `-`.
+///
+/// farm's Farmfile grammar for `[profile.<name>]`, minus a leading `-`,
+/// which would be read as an option.
+pub fn validate_profile_name(value: &str) -> Result<(), IdentError> {
+    check(
+        "profile name",
+        value,
+        MAX_PROFILE_NAME_LEN,
+        |c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'),
+        "A-Z a-z 0-9 _ -",
+        |c| c != '-',
+    )
+}
+
 /// A validated build id. Construct it with [`BuildId::parse`] (any valid
 /// build id) or [`BuildId::parse_uuid`] (canonical UUID only).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -287,6 +306,17 @@ mod tests {
         for bad in HOSTILE.iter().chain(&[".a", "a..b"]) {
             assert!(validate_field_name(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn profile_names() {
+        for ok in ["production", "dev_eu-1", "default"] {
+            assert!(validate_profile_name(ok).is_ok(), "{ok}");
+        }
+        for bad in HOSTILE.iter().chain(&["a.b", "bäck", "dev/x"]) {
+            assert!(validate_profile_name(bad).is_err(), "{bad:?}");
+        }
+        assert!(validate_profile_name(&"a".repeat(MAX_PROFILE_NAME_LEN + 1)).is_err());
     }
 
     #[test]
