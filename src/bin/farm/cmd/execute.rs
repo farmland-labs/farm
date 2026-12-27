@@ -153,6 +153,7 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
         skip_deps: args.only,
         split_streams: args.split_streams,
         no_cache: args.no_cache,
+        clear_cache: args.clear_cache,
         interactive,
         build_id: args.build_id.as_deref(),
         effects,

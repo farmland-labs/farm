@@ -153,7 +153,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     match args.command {
-        Some(Commands::Run { goal, target, farmfile, variant, farm_dir, build_id, silent, log_output, only, split_streams, no_cache, analyze, track_workspace, track_paths, track_excludes, keep_snapshots, non_interactive }) => {
+        Some(Commands::Run { goal, target, farmfile, variant, farm_dir, build_id, silent, log_output, only, split_streams, no_cache, clear_cache, analyze, track_workspace, track_paths, track_excludes, keep_snapshots, non_interactive }) => {
             // The subcommand's own options win; options given before
             // `run` (`farm -f X run goal`) fill in the rest.
             let farmfile = pick_farmfile(farmfile, top.farmfile);
@@ -170,6 +170,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 only: only || args.only,
                 split_streams: split_streams || args.split_streams,
                 no_cache: no_cache || args.no_cache,
+                clear_cache: clear_cache || args.clear_cache,
                 non_interactive: non_interactive || args.non_interactive,
                 verbose: args.verbose,
                 strict: args.strict,

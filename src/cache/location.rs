@@ -25,6 +25,17 @@ pub fn cache_dir(farm_dir: &Path, ctx: &str) -> Result<PathBuf, String> {
     fs_guard::contained_join(farm_dir, &rel).map_err(|e| format!("cache directory refused: {e}"))
 }
 
+/// Delete the cache of context `ctx` (`--clear-cache`). Only that
+/// context's directory goes; other branches' caches and the effect records
+/// stay. The delete may not leave `.farm/` (no symlinks on the way).
+pub fn clear(farm_dir: &Path, ctx: &str) -> Result<(), String> {
+    let dir = cache_dir(farm_dir, ctx)?;
+    if dir.symlink_metadata().is_err() {
+        return Ok(());
+    }
+    fs_guard::remove_entry(&dir).map_err(|e| format!("cache could not be cleared: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,5 +61,24 @@ mod tests {
         std::fs::create_dir_all(farm.join("cache")).unwrap();
         std::os::unix::fs::symlink(outside.path(), farm.join("cache/main")).unwrap();
         assert!(cache_dir(&farm, "main").is_err());
+    }
+
+    #[test]
+    fn clear_removes_only_this_context() {
+        let ws = tempfile::tempdir().unwrap();
+        let farm = ws.path().join(".farm");
+        let main = farm.join("cache").join("main");
+        let other = farm.join("cache").join("feature_x");
+        let effects = farm.join("effects");
+        for d in [&main, &other, &effects] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("entry"), "x").unwrap();
+        }
+        clear(&farm, "main").unwrap();
+        assert!(!main.exists());
+        assert!(other.join("entry").exists());
+        assert!(effects.join("entry").exists());
+        // Clearing again (nothing there) is fine.
+        clear(&farm, "main").unwrap();
     }
 }

@@ -42,6 +42,9 @@ pub struct RunOptions<'a> {
     pub split_streams: bool,
     /// `--no-cache`: no cache lookups, effect records ignored.
     pub no_cache: bool,
+    /// `--clear-cache`: delete the current context's cache before the run
+    /// (effect records are not part of the cache and stay).
+    pub clear_cache: bool,
     /// Interactive (PTY) execution on a terminal.
     pub interactive: bool,
     pub build_id: Option<&'a str>,
@@ -151,7 +154,7 @@ impl Executor {
     /// Execute a plan for a specific goal, variant and target platform.
     /// `platform` comes from [`crate::target::select`].
     pub fn execute_plan(&self, plan: &Plan, goal: &str, variant: &str, platform: &BuildPlatform, opts: &RunOptions<'_>) -> Result<ExecutionResult, String> {
-        let RunOptions { silent, log_output, skip_deps, split_streams, no_cache, interactive, build_id, effects, profile } = *opts;
+        let RunOptions { silent, log_output, skip_deps, split_streams, no_cache, clear_cache, interactive, build_id, effects, profile } = *opts;
         let profile = profile.cloned().unwrap_or_default();
         // Mask secret values in everything farm prints and logs from here
         // on (farm ADR 0003 §6).
@@ -193,6 +196,10 @@ impl Executor {
         // Create cache lookup (or disabled if --no-cache). One index per
         // context (branch): `.farm/cache/<ctx>/`, so a build never matches
         // outputs another branch left in the workspace.
+        if clear_cache {
+            let ctx = crate::context::current_context_name(&self.workspace);
+            crate::cache::clear(&farm_dir, &ctx)?;
+        }
         let cache = if no_cache {
             CacheLookup::disabled()
         } else {

@@ -104,6 +104,13 @@ pub(crate) struct Args {
     )]
     pub(crate) no_cache: bool,
 
+    /// Delete this context's cache before the run, then rebuild it
+    #[arg(
+        long,
+        help = "Delete the cache of the current context (branch) before the run; the run then refills it"
+    )]
+    pub(crate) clear_cache: bool,
+
     /// Force non-interactive execution: children get /dev/null on stdin and
     /// fail fast on any prompt, even when a TTY is present. Tools/buddies pass
     /// this. Without it, a run on a controlling TTY is interactive.
@@ -251,6 +258,13 @@ pub(crate) enum Commands {
             help = "Bypass the operation cache and always re-execute operations"
         )]
         no_cache: bool,
+
+        /// Delete this context's cache before the run, then rebuild it
+        #[arg(
+            long,
+            help = "Delete the cache of the current context (branch) before the run; the run then refills it"
+        )]
+        clear_cache: bool,
 
         /// Analyze file changes during execution to detect missing input declarations
         #[arg(

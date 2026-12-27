@@ -768,6 +768,7 @@ for input gets EOF and fails fast rather than hanging.
 | `--split-streams` | Keep stdout/stderr separate (may reorder output) |
 | `-1, --only` | Run only the goal, skip dependencies |
 | `-n, --no-cache` | Bypass cache, always re-execute |
+| `--clear-cache` | Delete the current context's (branch's) cache before the run; the run fills it again. Effect records stay |
 | `--verbose` | Enable debug-level logging |
 | `--strict` | Fail on unrecognised Farmfile content instead of warning (see [Compatibility](#farmfile-compatibility)) |
 | `--no-effects` | Refuse every [effect](#effects) in the run (env: `FARM_NO_EFFECTS`) |
@@ -775,6 +776,7 @@ for input gets EOF and fails fast rather than hanging.
 | `-V, --version` | Print version (rustc-style) |
 | `--only, -1` | Run only the goal, skip dependencies |
 | `--no-cache, -n` | Bypass cache, always re-execute |
+| `--clear-cache` | Delete this branch's cache before the run (effect records stay) |
 
 ## Subcommands
 
