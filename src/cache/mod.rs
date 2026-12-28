@@ -16,7 +16,7 @@ mod store;
 pub mod analyze;
 
 pub use fingerprint::operation_fingerprint;
-pub use location::cache_dir;
+pub use location::{cache_dir, clear};
 pub use operation_key::{KeyScope, OperationKey, compute_operation_key, hash_file_patterns};
 pub use lookup::{CacheLookup, CacheResult};
 pub use patterns::PatternSet;

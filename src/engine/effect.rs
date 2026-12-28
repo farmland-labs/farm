@@ -47,6 +47,11 @@ impl Executor {
         if let Decision::Refuse(msg) = decide(label, exec_ctx.effects, State::Unsatisfied(Unsatisfied::NoRecord)) {
             return Ok(refuse(msg));
         }
+        // An unclear profile selection refuses effects (farm ADR 0003 §3).
+        // The run checks this before it starts; this is the last line.
+        if let crate::profile::Selection::Refused(why) = &exec_ctx.profile.selection {
+            return Ok(refuse(format!("effect '{label}' refused: {why}")));
+        }
 
         let key = self.effect_key(stage, exec_ctx, inputs, scope)?;
         let state = if let Some(probe) = &stage.probe {
@@ -154,7 +159,7 @@ impl Executor {
     }
 
     /// The effect's key: like an operation's cache key, over its inputs,
-    /// definition (including the probe), declared env and scope.
+    /// definition (including the probe), declared env, profile and scope.
     fn effect_key(
         &self,
         stage: &Stage,
@@ -163,7 +168,10 @@ impl Executor {
         scope: &KeyScope<'_>,
     ) -> Result<Option<EffectKey>, String> {
         let command = crate::cache::operation_fingerprint(stage, &exec_ctx.globals);
-        let env = self.merge_cache_env(&exec_ctx.cache_config, &stage.declared_env);
+        let mut env = self.merge_cache_env(&exec_ctx.cache_config, &stage.declared_env);
+        // The profile's `env:` and name are part of where the effect lands
+        // (key and slot); its secrets never are (farm ADR 0003 §5).
+        env.extend(exec_ctx.profile.key_env());
         let key = compute_operation_key(&exec_ctx.workspace, inputs, &command, &env, &stage.label, scope)
             .map_err(|e| format!("Effect '{}': failed to compute its key: {}", stage.label, e))?;
         Ok(key.map(|key| EffectKey { slot: slot(&stage.label, &key, scope), key }))

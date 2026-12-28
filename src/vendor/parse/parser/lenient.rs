@@ -119,6 +119,64 @@ pub(crate) fn skip_unrecognised<'a>(input: &'a str, place: &str, skipped: &mut V
     skip_line_and_continuation(input)
 }
 
+/// The body of a section made of `name:` fields (an operation, a profile),
+/// up to the next section end.
+///
+/// `field` tries the section's own fields at the start of a line and
+/// returns the input after the field, or `None`. Blank lines and comments
+/// are skipped. A line that starts with one of `known_fields` but that
+/// `field` did not accept has an invalid value: a hard error
+/// (`nom::Err::Failure` at that line). Anything else is skipped with its
+/// continuation lines and returned as [`Skipped`]; `what` names the section
+/// in the message, e.g. `operation 'build'`.
+pub(crate) fn section_body<'a>(
+    input: &'a str,
+    known_fields: &[&str],
+    what: &str,
+    mut field: impl FnMut(&'a str) -> Option<&'a str>,
+) -> nom::IResult<&'a str, Vec<Skipped<'a>>> {
+    use nom::character::complete::line_ending;
+
+    let mut rest = input;
+    let mut skipped = Vec::new();
+    loop {
+        if let Some(next) = field(rest) {
+            rest = next;
+            continue;
+        }
+        if let Ok((next, _)) = line_ending::<&str, nom::error::Error<&str>>(rest) {
+            rest = next;
+            continue;
+        }
+        if let Some(next) = skip_blank_line(rest) {
+            rest = next;
+            continue;
+        }
+        // Whole-line comments (`//`, `#`); a `//!` decorator ends the body.
+        if let Ok((next, _)) = super::general::comment_line(rest) {
+            rest = next;
+            continue;
+        }
+        if at_section_end(rest) {
+            break;
+        }
+        let name = field_name(rest);
+        if name.is_some_and(|f| known_fields.contains(&f)) {
+            return Err(nom::Err::Failure(nom::error::Error::new(rest, nom::error::ErrorKind::Verify)));
+        }
+        // Unknown (newer/older Farmfile or corrupted): skip it together
+        // with its indented continuation lines.
+        let message = match name {
+            Some(f) => format!("unknown field '{f}' in {what}"),
+            None if rest.starts_with([' ', '\t']) => format!("unexpected indented line '{}' in {what}", excerpt(rest)),
+            None => format!("unrecognised line '{}' in {what}", excerpt(rest)),
+        };
+        skipped.push(Skipped::new(rest, message));
+        rest = skip_line_and_continuation(rest);
+    }
+    Ok((rest, skipped))
+}
+
 /// Skip a whole unknown section: from its header to the next section end.
 pub(crate) fn skip_section(input: &str) -> &str {
     let mut rest = after_line(input);

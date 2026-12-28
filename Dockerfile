@@ -49,15 +49,29 @@ RUN case "${TARGETARCH}" in \
 
 WORKDIR /src
 
+# Dependencies first, in their own layer: built against stub sources from
+# the manifest and lockfile only, so a source change reuses this layer
+# instead of recompiling every dependency. `--locked`: the lockfile must
+# match Cargo.toml; a stale one fails here instead of being re-resolved
+# silently. No `--mount=type=cache` here — that's a BuildKit-only feature
+# and would break podman + classic docker.
+COPY Cargo.toml Cargo.lock build.rs ./
+RUN mkdir -p src/bin/farm benches && \
+    echo > src/lib.rs && \
+    echo 'fn main() {}' > src/bin/farm/main.rs && \
+    echo 'fn main() {}' > benches/cache_bench.rs && \
+    cargo build --release --locked --target "$(cat /tmp/rust-target)" --bin farm && \
+    rm -rf src benches
+
 # farm/ is fully self-contained.
 COPY . .
 
-# Build. The release-musl profile keeps LTO off so cross-compile
-# emulation under QEMU doesn't OOM on small dev machines.
-# No `--mount=type=cache` here — that's a BuildKit-only feature and
-# would break podman + classic docker.
+# Build. Drop what the stub build left of farm itself (its fingerprints
+# would look fresh to cargo) and build the real sources.
 RUN TARGET="$(cat /tmp/rust-target)" && \
-    cargo build --release --target "$TARGET" --bin farm && \
+    rm -rf target/${TARGET}/release/.fingerprint/farm-* target/${TARGET}/release/build/farm-* \
+           target/${TARGET}/release/deps/farm-* target/${TARGET}/release/deps/libfarm-* && \
+    cargo build --release --locked --target "$TARGET" --bin farm && \
     cp "target/${TARGET}/release/farm" /farm && \
     strip /farm 2>/dev/null || true
 

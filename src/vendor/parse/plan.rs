@@ -47,6 +47,33 @@ pub struct TargetDecl {
     pub hosts: Vec<String>,
 }
 
+/// A `[profile.<name>]` section: the settings and secrets effects get when
+/// the profile is active (farm ADR 0003). Operations never see a profile.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProfileDecl {
+    /// `[A-Za-z0-9_-]{1,128}`; `default` is the fallback profile.
+    pub name: String,
+    /// Branch glob patterns: `*` within one path segment, `**` across `/`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub branches: Vec<String>,
+    /// `env:` like an operation's: literal values and captured names.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub env: HashMap<String, EnvValue>,
+    /// Names the caller must provide; never set in the Farmfile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
+}
+
+impl ProfileDecl {
+    /// Name of the fallback profile.
+    pub const DEFAULT: &'static str = "default";
+
+    /// `true` when one of `branches:` matches `branch`.
+    pub fn matches(&self, branch: &str) -> bool {
+        self.branches.iter().any(|p| crate::vendor::parse::parser::branch_matches(p, branch))
+    }
+}
+
 /// Operation represents a single build operation with its configuration
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Operation {
@@ -183,6 +210,14 @@ pub struct Plan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub targets: Option<Vec<TargetDecl>>,
 
+    /// The Farmfile's `version:` (1 or 2).
+    #[serde(default = "default_version")]
+    pub version: u32,
+
+    /// `[profile.<name>]` sections, in declaration order (farm ADR 0003).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<ProfileDecl>,
+
     /// Content the parser did not understand and skipped (unknown sections,
     /// unknown fields, unrecognised lines). Empty for a clean Farmfile.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -197,7 +232,21 @@ pub struct Plan {
     node_map: HashMap<String, NodeIndex>,
 }
 
+fn default_version() -> u32 {
+    1
+}
+
 impl Plan {
+    /// The declared secret names of all profiles.
+    pub fn secret_names(&self) -> impl Iterator<Item = &str> {
+        self.profiles.iter().flat_map(|p| p.secrets.iter().map(String::as_str))
+    }
+
+    /// The profile named `name`.
+    pub fn profile(&self, name: &str) -> Option<&ProfileDecl> {
+        self.profiles.iter().find(|p| p.name == name)
+    }
+
     /// Create a new empty plan
     pub fn new() -> Self {
         Self {
@@ -207,6 +256,8 @@ impl Plan {
             goals: HashMap::new(),
             cache: None,
             targets: None,
+            version: 1,
+            profiles: Vec::new(),
             warnings: Vec::new(),
             graph: DiGraph::new(),
             node_map: HashMap::new(),
