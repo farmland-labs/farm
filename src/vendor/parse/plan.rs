@@ -223,6 +223,13 @@ pub struct Plan {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<crate::vendor::parse::parser::ParseWarning>,
     
+    /// Labels of `operations`, so the duplicate check in `add_operation`
+    /// is a lookup: a scan per operation made a Farmfile at the size
+    /// limit (thousands of operations) quadratic to parse. Rebuilt when
+    /// it no longer matches `operations` (the field is public).
+    #[serde(skip)]
+    labels: std::collections::HashSet<String>,
+
     /// Internal dependency graph (not serialized)
     #[serde(skip)]
     graph: DiGraph<String, ()>,
@@ -259,6 +266,7 @@ impl Plan {
             version: 1,
             profiles: Vec::new(),
             warnings: Vec::new(),
+            labels: std::collections::HashSet::new(),
             graph: DiGraph::new(),
             node_map: HashMap::new(),
         }
@@ -296,12 +304,14 @@ impl Plan {
         }
         
         // Check if operation with same label already exists
-        for existing_operation in &self.operations {
-            if existing_operation.label == operation.label {
-                return Err(format!("Duplicate operation label: {}", operation.label));
-            }
+        if self.labels.len() != self.operations.len() {
+            self.labels = self.operations.iter().map(|op| op.label.clone()).collect();
+        }
+        if self.labels.contains(&operation.label) {
+            return Err(format!("Duplicate operation label: {}", operation.label));
         }
         
+        self.labels.insert(operation.label.clone());
         self.operations.push(operation);
         Ok(())
     }
