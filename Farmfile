@@ -3,16 +3,27 @@ version: 1
 [goal]
 build:         build
 test:          test
-clean:         clean
-native:        build-native
-darwin-native: build-darwin-all
-linux:         build-linux-all-podman
-windows:       build-windows-all-podman
+audit:         audit
+darwin:        build-darwin-native
+linux:         build-linux-podman
+windows:       build-windows-podman
 all:           build-all
+clean:         clean
 
 
-// Default workspace build (workspace-context cargo, all targets).
-[operation.build]
+// ----------------------------------------------------------------------
+// `audit` — dependency checks: known vulnerabilities and yanked crates
+// (`cargo audit`), licenses and sources (`cargo deny check`, see
+// `deny.toml`). Needs `cargo install --locked cargo-audit cargo-deny`.
+// No inputs or outputs, so it is never cached: the advisory database
+// changes without any file here changing. `build-all` runs it first.
+[operation.audit]
+help: Check known vulnerabilities, yanked crates, license and sources etc.
+work: cargo audit && cargo deny check
+
+
+[.build]
+help: Default build workspace native
 work: cargo build
 input: **/Cargo.toml, **/*.rs
 output:
@@ -20,27 +31,18 @@ output:
     ./target/release/farm
 
 
-[operation.test]
-work: cargo test
+[.test]
+help: Default test workspace native
 after: build
+work: cargo test
 input: **/Cargo.toml, **/*.rs
-
-
-// ----------------------------------------------------------------------
-// `build-native` — build the `farm` binary on the host arch.
-[operation.build-native]
-work: echo "build native binaries"
-work: cargo build --release --bin farm
-work: mkdir -p dist/darwin-arm64/ && cp -v ./target/release/farm dist/darwin-arm64/
-input: **/Cargo.toml, **/*.rs
-output: ./target/release/farm
 
 
 // ----------------------------------------------------------------------
 // Linux musl builds — Podman variants.
-[operation.build-linux-amd64-podman]
-work: echo "build linux-amd64 binaries with podman"
-work: mkdir -p dist/linux-x86_64
+[.build-linux-amd64-podman]
+work:
+    mkdir -p dist/linux-x86_64
     && podman build
         --platform linux/amd64
         --build-arg TARGETARCH=amd64
@@ -53,9 +55,9 @@ input: Dockerfile, .dockerignore, Cargo.toml, Cargo.lock, src/**/*.rs
 output: dist/linux-x86_64/farm
 
 
-[operation.build-linux-arm64-podman]
-work: echo "build linux-arm64 binaries with podman"
-work: mkdir -p dist/linux-aarch64
+[.build-linux-arm64-podman]
+work:
+    mkdir -p dist/linux-aarch64
     && podman build
         --platform linux/arm64
         --build-arg TARGETARCH=arm64
@@ -68,9 +70,10 @@ input: Dockerfile, .dockerignore, Cargo.toml, Cargo.lock, src/**/*.rs
 output: dist/linux-aarch64/farm
 
 
-[operation.build-linux-all-podman]
-work: echo "build all linux binaries with podman"
+[.build-linux-podman]
+help: Build linux release targets
 after: build-linux-amd64-podman, build-linux-arm64-podman
+work: echo "build all linux targets with podman"
 
 
 // ----------------------------------------------------------------------
@@ -85,9 +88,9 @@ after: build-linux-amd64-podman, build-linux-arm64-podman
 // hosts (Xcode supplies the universal SDK), so a single Mac
 // produces both `darwin-x86_64/farm` and `darwin-aarch64/farm`.
 // ----------------------------------------------------------------------
-[operation.build-darwin-amd64]
-work: echo "build darwin-x86_64 binaries"
-work: rustup target add x86_64-apple-darwin
+[.build-darwin-amd64-native]
+work:
+    rustup target add x86_64-apple-darwin
     && cargo build --release --bin farm --target x86_64-apple-darwin
     && mkdir -p dist/darwin-x86_64
     && cp ./target/x86_64-apple-darwin/release/farm dist/darwin-x86_64/farm
@@ -95,9 +98,9 @@ input: **/Cargo.toml, **/*.rs
 output: dist/darwin-x86_64/farm
 
 
-[operation.build-darwin-arm64]
-work: echo "build darwin-aarch64 binaries"
-work: rustup target add aarch64-apple-darwin
+[.build-darwin-arm64-native]
+work:
+    rustup target add aarch64-apple-darwin
     && cargo build --release --bin farm --target aarch64-apple-darwin
     && mkdir -p dist/darwin-aarch64
     && cp ./target/aarch64-apple-darwin/release/farm dist/darwin-aarch64/farm
@@ -105,9 +108,10 @@ input: **/Cargo.toml, **/*.rs
 output: dist/darwin-aarch64/farm
 
 
-[operation.build-darwin-all]
+[.build-darwin-native]
+help: Build darwin release targets
+after: build-darwin-amd64-native, build-darwin-arm64-native
 work: echo "buils darwin-amd64 + darwin-arm64"
-after: build-darwin-amd64, build-darwin-arm64
 
 
 // ----------------------------------------------------------------------
@@ -122,9 +126,9 @@ after: build-darwin-amd64, build-darwin-arm64
 // Aarch64 Windows is not built today (cargo-xwin supports it; add
 // a sibling operation if a Surface-Pro-X user shows up).
 // ----------------------------------------------------------------------
-[operation.build-windows-amd64-podman]
-work: echo "build windows-amd64 with podman"
-work: mkdir -p dist/windows-x86_64
+[.build-windows-amd64-podman]
+work:
+    mkdir -p dist/windows-x86_64
     && podman build
         -f Dockerfile.windows
         -t farm-builder-windows-amd64
@@ -136,9 +140,10 @@ input: Dockerfile.windows, .dockerignore, Cargo.toml, Cargo.lock, src/**/*.rs
 output: dist/windows-x86_64/farm.exe
 
 
-[operation.build-windows-all-podman]
-work: echo "build all windows with podman"
+[.build-windows-podman]
+help: Build windows release targets
 after: build-windows-amd64-podman
+work: echo "build all windows targets with podman"
 
 
 // ----------------------------------------------------------------------
@@ -149,15 +154,17 @@ after: build-windows-amd64-podman
 // exactly what `scripts/release-stage.sh` and
 // `terraform/console/upload-install-binaries.sh` consume.
 // ----------------------------------------------------------------------
-[operation.build-all]
-work: echo "build all supported targets"
+[.build-all]
+help: Build all release targets native and in podman
 after:
-    build-linux-all-podman
-    build-darwin-all
-    build-windows-all-podman
+    audit
+    build-darwin-native
+    build-linux-podman
+    build-windows-podman
+work: echo "build all targets"
 
 
-[operation.clean]
+[.clean]
 work: cargo clean
 
 [cache]

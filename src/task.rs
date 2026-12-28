@@ -32,7 +32,7 @@ pub struct Context<'a> {
   /// tees a clean (ANSI-stripped) log. When `false` (a tool/buddy passed
   /// `--non-interactive`, or there is no controlling TTY) the child's stdin is
   /// `/dev/null` and it fails fast on any read. Positive polarity: `true` =
-  /// interactive on. Resolved once at the CLI boundary. See ADR-081.
+  /// interactive on. Resolved once at the CLI boundary.
   pub opt_interactive: bool,
   /// Optional sink for streaming command output line-by-line into the build
   /// log file as it arrives. `None` when there is no file logging (or in
@@ -45,6 +45,11 @@ pub struct Context<'a> {
 pub trait Callable {
   fn run(&self, ctx: &Context) -> TaskExecutionResult;
   fn label(&self) -> String;
+  /// The exact argument vector this task runs, for the cache key. The
+  /// default (the label as one element) suits tasks without an argv.
+  fn argv(&self) -> Vec<String> {
+    vec![self.label()]
+  }
 }
 
 
@@ -81,6 +86,10 @@ impl Callable for Exec {
 
   fn label(&self) -> String {
     self.args.join(" ")
+  }
+
+  fn argv(&self) -> Vec<String> {
+    self.args.clone()
   }
 }
 

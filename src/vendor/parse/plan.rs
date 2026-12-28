@@ -35,6 +35,18 @@ pub struct CacheConfig {
     pub env_command: HashMap<String, String>,
 }
 
+/// One line of the `[target]` section: a platform this project can build
+/// and the extra hosts that can cross-build it. Names and patterns are
+/// canonical (see `crate::vendor::protocol::platform`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TargetDecl {
+    /// Target platform, e.g. `linux-x86_64-musl`
+    pub name: String,
+    /// Host patterns besides the native host, e.g. `["linux-*"]`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+}
+
 /// Operation represents a single build operation with its configuration
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Operation {
@@ -66,6 +78,22 @@ pub struct Operation {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub declared_env: HashMap<String, EnvValue>,
     
+    /// Host pattern from `requires_host:` (canonical, e.g. `macos-*`). A
+    /// check, not a filter: a run that includes this operation fails before
+    /// anything runs when the host does not match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_host: Option<String>,
+
+    /// `true` for an `[effect.name]` section: an operation that changes the
+    /// world outside the workspace (deploy, publish). See farm ADR 0002.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub effect: bool,
+
+    /// Command from `probe:` (effects only): exit 0 when the world is
+    /// already in the state the effect produces, 1 when not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<String>,
+
     /// Plugin metadata from //! plugin: key=value comments
     pub plugin_metadata: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
 }
@@ -81,13 +109,16 @@ impl Operation {
             inputs: Vec::new(),
             outputs: Vec::new(),
             declared_env: HashMap::new(),
+            requires_host: None,
+            effect: false,
+            probe: None,
             plugin_metadata: std::collections::HashMap::new(),
         }
     }
 
     /// Helper function to format operation name with color support
     fn format_name(&self) -> String {
-        if atty::is(atty::Stream::Stdout) {
+        if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
             self.label.bold().to_string()
         } else {
             self.label.clone()
@@ -147,6 +178,11 @@ pub struct Plan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheConfig>,
 
+    /// Targets from the `[target]` section, in declaration order. `None`
+    /// without the section: the only target is then the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targets: Option<Vec<TargetDecl>>,
+
     /// Content the parser did not understand and skipped (unknown sections,
     /// unknown fields, unrecognised lines). Empty for a clean Farmfile.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -170,6 +206,7 @@ impl Plan {
             operations: Vec::new(),
             goals: HashMap::new(),
             cache: None,
+            targets: None,
             warnings: Vec::new(),
             graph: DiGraph::new(),
             node_map: HashMap::new(),
@@ -190,6 +227,15 @@ impl Plan {
         // Validate that the operation has at least one task
         if operation.tasks.is_empty() {
             return Err(format!("Operation '{}' must have at least one 'work:' field", operation.label));
+        }
+
+        // `probe:` checks the state an effect produces; an ordinary
+        // operation has no such state.
+        if operation.probe.is_some() && !operation.effect {
+            return Err(format!(
+                "Operation '{}' has a 'probe:', which only an effect can have; declare it as [effect.{}]",
+                operation.label, operation.label
+            ));
         }
 
         // An include/exclude list must select something

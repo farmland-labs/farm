@@ -238,7 +238,7 @@ was the leading candidate while path stability was assumed to be a requirement. 
 internal-layout contract was affirmed, it became pure overhead — an extra move per run and a
 second layout to maintain, in service of a guarantee we do not offer.
 
-**Content-addressed by target key** (name logs by input hash, reusing `cache/target_key.rs`).
+**Content-addressed by operation key** (name logs by input hash, reusing `cache/operation_key.rs`).
 Attractive because unchanged inputs produce no new files. Rejected because a flaky test
 rerun with identical inputs would overwrite the failing log — precisely the case where
 history is wanted.

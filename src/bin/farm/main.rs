@@ -2,15 +2,13 @@
 
 //! Farm - Build operations runner
 
-use std::path::Path;
-use clap::Parser;
 use farm::vendor::log::info;
 
 mod cli;
 mod cmd;
 
-use crate::cli::{Args, Commands, resolve_farmfile};
-use crate::cmd::cache::handle_cache_command;
+use crate::cli::{Args, Commands, TopLevel, pick_farmfile};
+use crate::cmd::cache::{CacheCommands, handle_cache_command};
 use crate::cmd::ctx::handle_ctx_command;
 use crate::cmd::log::handle_log_command;
 use crate::cmd::plan::handle_plan_command;
@@ -69,18 +67,32 @@ fn print_version_banner() {
 /// Load .env file from the current workspace directory if it exists
 /// Note: By default, dotenv does NOT override existing environment variables
 /// Precedence: shell env > .env file
-fn load_dotenv() {
-    // Try to load from current directory
-    match dotenvy::from_filename(".env") {
-        Ok(path) => {
-            info!("Loaded environment variables from: {}", path.display());
-        }
-        Err(_) => {
-            // .env file doesn't exist or couldn't be read - this is fine
-        }
+///
+/// Only `<cwd>/.env` is read, never a parent directory's (see
+/// [`farm::dotenv`]). The result is reported by [`report_dotenv`] once
+/// logging is up.
+fn load_dotenv() -> farm::dotenv::DotenvReport {
+    match std::env::current_dir() {
+        Ok(cwd) => farm::dotenv::load(&cwd),
+        Err(_) => farm::dotenv::DotenvReport::default(),
     }
 }
 
+/// Report what [`load_dotenv`] did.
+fn report_dotenv(report: &farm::dotenv::DotenvReport) {
+    if let Some(path) = &report.path {
+        info!(loaded = report.loaded, "Loaded environment variables from: {}", path.display());
+    }
+    if !report.denied.is_empty() {
+        eprintln!(
+            "Warning: ignored variables in .env that it may not set: {}",
+            report.denied.join(", ")
+        );
+    }
+    if let Some(e) = &report.error {
+        eprintln!("Warning: failed to read .env: {}", e);
+    }
+}
 
 fn main() {
     // Shell completion requests (`FARM_COMPLETE=<shell> farm ...`) are answered
@@ -94,11 +106,17 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // 0. Drop farm-buddy's credentials before anything can read or record
+    //    them (operations inherit this process's environment).
+    farm::env_capture::scrub_buddy_env();
+
     // 1. Load .env file (allows RUST_LOG and other env vars)
-    load_dotenv();
+    let dotenv_report = load_dotenv();
     
     // 2. Parse CLI arguments
-    let args = Args::parse();
+    let matches = <Args as clap::CommandFactory>::command().get_matches();
+    let args = <Args as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    let top = TopLevel::from_matches(&matches, &args);
     crate::cmd::farmfile::set_strict(args.strict);
     
     // 3. Initialize logging
@@ -119,28 +137,44 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Non-interactive (CI/piped) - show info logs
         farm::vendor::log::init_with_default("farm=info,warn");
     }
+    report_dotenv(&dotenv_report);
+
+    // `farm run` must survive a closed stdout (it still has to clean up and
+    // write its manifest) and uses `farm::outln!`; every other command just
+    // exits when its reader goes away.
+    let is_build_run = match &args.command {
+        Some(Commands::Run { analyze, track_workspace, track_paths, .. }) => {
+            !(*analyze || *track_workspace || !track_paths.is_empty())
+        }
+        _ => false,
+    };
+    if !is_build_run {
+        farm::console::default_sigpipe();
+    }
 
     match args.command {
-        Some(Commands::Run { target, farmfile, variant, farm_dir, build_id, silent, log_output, only, split_streams, no_cache, analyze, track_workspace, track_paths, track_excludes, keep_snapshots, non_interactive }) => {
-            // For subcommands, we can't easily detect if arg was explicitly set via clap
-            // So we use a heuristic: if Farmfile != default, it was likely explicitly set
-            let explicitly_set = farmfile != Path::new("Farmfile");
-            let farmfile = resolve_farmfile(farmfile, explicitly_set);
-            
+        Some(Commands::Run { goal, target, farmfile, variant, farm_dir, build_id, silent, log_output, only, split_streams, no_cache, analyze, track_workspace, track_paths, track_excludes, keep_snapshots, non_interactive }) => {
+            // The subcommand's own options win; options given before
+            // `run` (`farm -f X run goal`) fill in the rest.
+            let farmfile = pick_farmfile(farmfile, top.farmfile);
+
             let run_args = Args {
                 farmfile,
-                variant,
-                target: Some(target),
-                farm_dir,
-                build_id,
-                silent,
-                log_output,
-                only,
-                split_streams,
-                no_cache,
-                non_interactive,
+                variant: variant.or(top.variant).unwrap_or_else(|| "default".to_string()),
+                goal: Some(goal),
+                target: target.or(args.target),
+                farm_dir: farm_dir.or(args.farm_dir),
+                build_id: build_id.or(args.build_id),
+                silent: silent || args.silent,
+                log_output: log_output.or(top.log_output).unwrap_or_else(|| "file".to_string()),
+                only: only || args.only,
+                split_streams: split_streams || args.split_streams,
+                no_cache: no_cache || args.no_cache,
+                non_interactive: non_interactive || args.non_interactive,
                 verbose: args.verbose,
                 strict: args.strict,
+                goals_only: args.goals_only,
+                no_effects: args.no_effects,
                 command: None,
             };
             
@@ -152,17 +186,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     println!("ℹ️  Analyze mode implies --no-cache (need actual execution to track changes)");
                     analyze_args.no_cache = true;
                 }
-                return handle_analyze_run(analyze_args, track_workspace, track_paths, track_excludes, !non_interactive, keep_snapshots);
+                let pause = !analyze_args.non_interactive;
+                return handle_analyze_run(analyze_args, track_workspace, track_paths, track_excludes, pause, keep_snapshots);
             }
             
             handle_execute_command(run_args)
         }
         Some(Commands::Plan { farmfile, variant, format, verbose }) => {
-            // Same heuristic for plan subcommand
-            let explicitly_set = farmfile != Path::new("Farmfile");
-            let farmfile = resolve_farmfile(farmfile, explicitly_set);
-            
-            handle_plan_command(farmfile, variant, format, verbose)
+            let farmfile = pick_farmfile(farmfile, top.farmfile);
+            handle_plan_command(farmfile, variant.or(top.variant), format, verbose)
         }
         Some(Commands::Ctx { command }) => {
             match command {
@@ -192,10 +224,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             })
         }
         Some(Commands::Cache { command }) => {
-            handle_cache_command(command)
+            // `farm cache` alone lists the cache, like `farm cache list`.
+            handle_cache_command(command.unwrap_or(CacheCommands::List { format: "short".to_string() }))
         }
         Some(Commands::Completions { shell }) => {
             crate::cmd::completion::handle_completions_command(&shell)
+        }
+        Some(Commands::Targets { farmfile }) => {
+            let farmfile = pick_farmfile(farmfile, top.farmfile);
+            crate::cmd::targets::handle_targets_command(farmfile)
         }
         Some(Commands::Version) => {
             if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
@@ -208,9 +245,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => {
             // No subcommand: default to `plan` (like running `farm plan`)
-            let explicitly_set = args.farmfile != Path::new("Farmfile");
-            let farmfile = resolve_farmfile(args.farmfile, explicitly_set);
-            handle_plan_command(farmfile, None, "tree".to_string(), false)
+            let farmfile = pick_farmfile(None, top.farmfile);
+            handle_plan_command(farmfile, top.variant, "tree".to_string(), false)
         }
     }
 }

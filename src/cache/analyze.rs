@@ -37,8 +37,13 @@ pub enum DependencyWarning {
         upstream_stage: String,
         downstream_stage: String,
     },
-    /// Downstream has no input declared (always runs, uncacheable)
+    /// Downstream has no input declared (always runs; not reported for effects)
     NoInputDeclared {
+        stage: String,
+    },
+    /// An effect has no input declared: it runs once per definition
+    /// (farm ADR 0002 §7).
+    EffectNoInput {
         stage: String,
     },
 }
@@ -69,11 +74,12 @@ impl DependencyWarning {
             }
             DependencyWarning::NoInputDeclared { stage } => {
                 format!(
-                    "Stage '{}' has no input declared.\n    \
-                     This stage is uncacheable and will always execute.",
+                    "Stage '{}' has no input declared, so it always runs.\n    \
+                     If it changes something outside the workspace (deploy, publish), declare it as [effect.…].",
                     stage
                 )
             }
+            DependencyWarning::EffectNoInput { stage } => crate::plan::no_input_hint(stage),
         }
     }
 }
@@ -91,16 +97,7 @@ pub fn check_dependency_declarations(plan: &Plan, stages: &[String]) -> Dependen
     
     // Create a synthetic "root" operation only if not explicitly defined in Farmfile
     // Users can define root explicitly with `[operation]` (no label = root)
-    let synthetic_root_op = crate::vendor::parse::Operation {
-        label: "root".to_string(),
-        tasks: vec![],
-        depends: vec![],
-        help: None,
-        inputs: vec![],
-        outputs: vec![],
-        declared_env: std::collections::HashMap::new(),
-        plugin_metadata: std::collections::HashMap::new(),
-    };
+    let synthetic_root_op = crate::vendor::parse::Operation::new("root");
     
     // For each consecutive pair of stages in the check list
     for window in stages.windows(2) {
@@ -134,9 +131,14 @@ pub fn check_dependency_declarations(plan: &Plan, stages: &[String]) -> Dependen
             ));
         }
         
-        // Check for missing input declaration
-        if downstream.inputs.is_empty() {
+        // Check for missing input declaration. An effect's inputs form its
+        // key (farm ADR 0002): without them it runs once per definition.
+        if downstream.inputs.is_empty() && !downstream.effect {
             warnings.push(DependencyWarning::NoInputDeclared {
+                stage: downstream_label.clone(),
+            });
+        } else if downstream.inputs.is_empty() {
+            warnings.push(DependencyWarning::EffectNoInput {
                 stage: downstream_label.clone(),
             });
         }
@@ -154,6 +156,12 @@ pub fn check_dependency_declarations(plan: &Plan, stages: &[String]) -> Dependen
             continue;
         }
         
+        // For an effect, inputs form the key, not a cache: do not suggest
+        // adding upstream outputs to them.
+        if downstream.effect {
+            continue;
+        }
+
         // Check if downstream inputs include upstream outputs
         let downstream_inputs: HashSet<&str> = downstream.inputs.iter().map(|s| s.as_str()).collect();
         let missing: Vec<String> = upstream.outputs
@@ -230,7 +238,7 @@ impl WorkspaceSnapshot {
         use std::io::Write;
         
         let mut file_count = 0;
-        let file = File::create(output_path)
+        let file = crate::private_fs::create_private(output_path)
             .map_err(|e| format!("Failed to create snapshot file: {}", e))?;
         let mut writer = BufWriter::new(file);
         
@@ -334,7 +342,7 @@ impl WorkspaceSnapshot {
         use std::io::Write;
         
         let mut file_count = 0;
-        let file = File::create(output_path)
+        let file = crate::private_fs::create_private(output_path)
             .map_err(|e| format!("Failed to create snapshot file: {}", e))?;
         let mut writer = BufWriter::new(file);
         
@@ -453,14 +461,13 @@ impl WorkspaceSnapshot {
     }
 }
 
-/// Hash a single file
+/// Hash a single file, streamed (a large file is never held in memory).
 fn hash_file(path: &Path) -> Result<(String, u64), String> {
-    let content = fs::read(path)
+    let mut file = fs::File::open(path)
         .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
-    let size = content.len() as u64;
-    
     let mut hasher = Sha256::new();
-    hasher.update(&content);
+    let size = std::io::copy(&mut file, &mut hasher)
+        .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
     let hash = hex::encode(hasher.finalize());
     
     Ok((hash, size))
@@ -513,6 +520,16 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
     use std::fs;
+
+    #[test]
+    fn hash_file_streams_and_matches_sha256() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("f");
+        fs::write(&path, b"hello world").unwrap();
+        let (hash, size) = hash_file(&path).unwrap();
+        assert_eq!(hash, "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9");
+        assert_eq!(size, 11);
+    }
     
     #[test]
     fn test_snapshot_capture_and_diff() {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+//! SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Replay Manifest System
 //!
@@ -12,6 +12,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{ExecutionResult, StageResult, TaskResult};
+use crate::target::BuildPlatform;
 
 /// VCS reference info at build time.
 /// 
@@ -33,7 +34,7 @@ pub enum VcsRef {
 /// Lifecycle state of a run.
 ///
 /// The manifest is written twice: a stub at run start carrying `Running`, and
-/// the full manifest at completion carrying `Ok` or `Fail`. Without the stub a
+/// the full manifest at completion carrying `Ok`, `Fail` or `Cancelled`.Without the stub a
 /// crashed run and a currently-executing run are indistinguishable — both are
 /// just a run directory with no manifest — which retention and `farm log` both
 /// need to tell apart. See ADR 0001.
@@ -46,6 +47,8 @@ pub enum RunStatus {
     Ok,
     /// The run completed with a failure.
     Fail,
+    /// The run was stopped by a signal (SIGINT, SIGTERM, SIGHUP).
+    Cancelled,
 }
 
 /// Replay manifest capturing complete build execution state.
@@ -66,11 +69,19 @@ pub struct ReplayManifest {
     
     /// Variant used for execution
     pub variant: String,
+
+    /// Target platform the run built (`FARM_TARGET`)
+    pub target: String,
+
+    /// Host platform the run ran on (`FARM_HOST`)
+    pub host: String,
     
     /// Results for each executed operation
     pub operations: Vec<OperationManifest>,
     
-    /// Captured environment variables relevant to the build (sorted)
+    /// Captured environment variables relevant to the build (sorted).
+    /// Values are digests (`sha256:<hex>`), never the plain value; see
+    /// [`crate::env_capture`].
     pub environment: BTreeMap<String, String>,
     
     /// Whether the overall build succeeded
@@ -136,6 +147,11 @@ pub struct OperationManifest {
     /// same Farmfile-declared work.
     #[serde(default)]
     pub work_hash: String,
+    /// What happened to an effect (farm ADR 0002): `ran`,
+    /// `satisfied_by_record`, `satisfied_by_probe` or `refused`. Absent for
+    /// ordinary operations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<crate::effect::EffectResult>,
 }
 
 /// Manifest entry for a single executed task
@@ -156,7 +172,12 @@ impl ReplayManifest {
     ///
     /// v3 added `status` and `interactive`. Both carry `#[serde(default)]`, so
     /// v2 manifests still deserialize.
-    pub const SCHEMA_VERSION: u32 = 3;
+    ///
+    /// v4 stores `environment` values as `sha256:<hex>` digests instead of
+    /// plain values.
+    ///
+    /// v6 adds `effect` to operations (farm ADR 0002), with `#[serde(default)]`.
+    pub const SCHEMA_VERSION: u32 = 6;
 
     /// Create the run-start stub, recording only what is known before any work
     /// happens. Rewritten in full by [`ReplayManifest::from_execution`] when the
@@ -169,6 +190,7 @@ impl ReplayManifest {
         build_id: &str,
         goal: &str,
         variant: &str,
+        platform: &BuildPlatform,
         interactive: bool,
         started_at: std::time::SystemTime,
     ) -> Self {
@@ -177,6 +199,8 @@ impl ReplayManifest {
             vcs_ref: None,
             goal: goal.to_string(),
             variant: variant.to_string(),
+            target: platform.target.to_string(),
+            host: platform.host.to_string(),
             operations: Vec::new(),
             environment: BTreeMap::new(),
             success: false,
@@ -205,8 +229,9 @@ impl ReplayManifest {
         build_id: &str,
         goal: &str,
         variant: &str,
+        platform: &BuildPlatform,
         result: &ExecutionResult,
-        environment: std::collections::HashMap<String, String>,
+        environment: BTreeMap<String, String>,
         workspace: &Path,
         interactive: bool,
         started_at: std::time::SystemTime,
@@ -221,20 +246,21 @@ impl ReplayManifest {
             .map(OperationManifest::from_result)
             .collect();
         
-        // Convert to BTreeMap for sorted output
-        let environment: BTreeMap<String, String> = environment.into_iter().collect();
-        
         Self {
             build_id: build_id.to_string(),
             vcs_ref,
             goal: goal.to_string(),
             variant: variant.to_string(),
+            target: platform.target.to_string(),
+            host: platform.host.to_string(),
             operations,
             environment,
             success: result.success,
             duration_ms: result.total_duration_ms,
             created_at,
-            status: Some(if result.success {
+            status: Some(if result.cancelled.is_some() {
+                RunStatus::Cancelled
+            } else if result.success {
                 RunStatus::Ok
             } else {
                 RunStatus::Fail
@@ -250,7 +276,7 @@ impl ReplayManifest {
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("Failed to serialize manifest: {}", e))?;
         
-        std::fs::write(&manifest_path, json)
+        crate::private_fs::write_private(&manifest_path, json)
             .map_err(|e| format!("Failed to write manifest to {}: {}", manifest_path.display(), e))?;
         
         Ok(())
@@ -298,25 +324,34 @@ impl ReplayManifest {
                 continue;
             }
             
+            // Values are compared as digests; neither side is ever printed.
             if let Ok(actual_value) = std::env::var(key) {
-                if &actual_value != expected_value {
-                    warnings.push(ManifestWarning::EnvVarMismatch {
-                        key: key.clone(),
-                        expected: expected_value.clone(),
-                        actual: actual_value,
-                    });
+                if &crate::env_capture::digest_value(&actual_value) != expected_value {
+                    warnings.push(ManifestWarning::EnvVarMismatch { key: key.clone() });
                 }
             } else {
-                warnings.push(ManifestWarning::EnvVarMissing {
-                    key: key.clone(),
-                    expected: expected_value.clone(),
-                });
+                warnings.push(ManifestWarning::EnvVarMissing { key: key.clone() });
             }
         }
         
         warnings
     }
     
+    /// The target, plus the host when the run was a cross build
+    /// (`macos-x86_64 on macos-aarch64`).
+    pub fn platform_label(&self) -> String {
+        use crate::vendor::protocol::platform::Platform;
+        let native = match (Platform::parse(&self.target), Platform::parse(&self.host)) {
+            (Ok(target), Ok(host)) => target.is_native_on(&host),
+            _ => true,
+        };
+        if native {
+            self.target.clone()
+        } else {
+            format!("{} on {}", self.target, self.host)
+        }
+    }
+
     /// Get a summary of the execution for display
     pub fn summary(&self) -> String {
         let operation_status: Vec<_> = self.operations.iter()
@@ -324,9 +359,10 @@ impl ReplayManifest {
             .collect();
         
         format!(
-            "Build {} ({}) - {} in {}ms\nOperations: {}",
+            "Build {} ({}, {}) - {} in {}ms\nOperations: {}",
             self.build_id,
             self.variant,
+            self.platform_label(),
             if self.success { "SUCCESS" } else { "FAILED" },
             self.duration_ms,
             operation_status.join(", ")
@@ -351,6 +387,7 @@ impl OperationManifest {
             cache_hit: result.cache_hit,
             cache_key: result.cache_key.clone(),
             work_hash: result.work_hash.clone(),
+            effect: result.effect,
         }
     }
 }
@@ -377,13 +414,10 @@ pub enum ManifestWarning {
     /// Environment variable differs from manifest
     EnvVarMismatch {
         key: String,
-        expected: String,
-        actual: String,
     },
     /// Environment variable missing that was present at build time
     EnvVarMissing {
         key: String,
-        expected: String,
     },
     /// Schema version is newer than supported
     SchemaVersionNewer {
@@ -397,15 +431,14 @@ impl std::fmt::Display for ManifestWarning {
         match self {
             ManifestWarning::VcsCommitMismatch { expected, actual } => {
                 write!(f, "VCS commit mismatch: expected {}, found {}", 
-                    &expected[..7.min(expected.len())], 
-                    &actual[..7.min(actual.len())])
+                    expected.get(..7).unwrap_or(expected),
+                    actual.get(..7).unwrap_or(actual))
             }
-            ManifestWarning::EnvVarMismatch { key, expected, actual } => {
-                write!(f, "Environment variable {} differs: expected '{}', found '{}'", 
-                    key, expected, actual)
+            ManifestWarning::EnvVarMismatch { key } => {
+                write!(f, "Environment variable {} differs from the recorded run", key)
             }
-            ManifestWarning::EnvVarMissing { key, expected } => {
-                write!(f, "Environment variable {} missing (was '{}')", key, expected)
+            ManifestWarning::EnvVarMissing { key } => {
+                write!(f, "Environment variable {} missing (was set in the recorded run)", key)
             }
             ManifestWarning::SchemaVersionNewer { manifest_version, supported_version } => {
                 write!(f, "Manifest schema v{} is newer than supported v{}", 
@@ -462,6 +495,8 @@ mod tests {
             }),
             goal: "build".to_string(),
             variant: "debug".to_string(),
+            target: "linux-x86_64".to_string(),
+            host: "linux-x86_64".to_string(),
             operations: vec![
                 OperationManifest {
                     label: "compile".to_string(),
@@ -484,10 +519,11 @@ mod tests {
                     cache_hit: false,
                     cache_key: None,
                     work_hash: String::new(),
+                    effect: None,
                 },
             ],
             environment: BTreeMap::from([
-                ("RUST_BACKTRACE".to_string(), "1".to_string()),
+                ("RUST_BACKTRACE".to_string(), crate::env_capture::digest_value("1")),
             ]),
             success: true,
             duration_ms: 1500,
@@ -521,6 +557,8 @@ mod tests {
             vcs_ref: None,
             goal: "test".to_string(),
             variant: "default".to_string(),
+            target: "linux-x86_64".to_string(),
+            host: "linux-x86_64".to_string(),
             operations: vec![
                 OperationManifest {
                     label: "unit-tests".to_string(),
@@ -532,6 +570,7 @@ mod tests {
                     cache_hit: false,
                     cache_key: None,
                     work_hash: String::new(),
+                    effect: None,
                 },
                 OperationManifest {
                     label: "integration".to_string(),
@@ -543,6 +582,7 @@ mod tests {
                     cache_hit: false,
                     cache_key: None,
                     work_hash: String::new(),
+                    effect: None,
                 },
             ],
             environment: BTreeMap::new(),
@@ -560,11 +600,10 @@ mod tests {
         assert!(summary.contains("integration: ✗"));
     }
 
-    /// v2 manifests have no `status` field. They were only ever written after a
-    /// run finished, so `run_status` must resolve them through `success` rather
-    /// than reporting them as still running.
+    /// Manifests written before runs had a target (schema < 5) are not read:
+    /// the run directory is then treated like one without a manifest.
     #[test]
-    fn legacy_v2_manifest_resolves_status_from_success() {
+    fn manifest_without_target_is_rejected() {
         let v2 = r#"{
             "build_id": "old-build",
             "goal": "test",
@@ -577,10 +616,7 @@ mod tests {
             "schema_version": 2
         }"#;
 
-        let parsed: ReplayManifest = serde_json::from_str(v2).unwrap();
-        assert_eq!(parsed.status, None);
-        assert_eq!(parsed.run_status(), RunStatus::Fail);
-        assert!(!parsed.interactive);
+        assert!(serde_json::from_str::<ReplayManifest>(v2).is_err());
     }
 
     #[test]
@@ -589,6 +625,7 @@ mod tests {
             "b-1",
             "test",
             "default",
+            &BuildPlatform::native(crate::vendor::protocol::platform::Platform::parse("linux-x86_64").unwrap()),
             true,
             std::time::SystemTime::UNIX_EPOCH,
         );
@@ -597,5 +634,6 @@ mod tests {
         assert!(stub.interactive);
         assert!(!stub.success);
         assert_eq!(stub.created_at, "1970-01-01T00:00:00+00:00");
+        assert_eq!((stub.target.as_str(), stub.host.as_str()), ("linux-x86_64", "linux-x86_64"));
     }
 }

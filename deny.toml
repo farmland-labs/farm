@@ -1,0 +1,54 @@
+# cargo-deny configuration (`cargo deny check`). The Farmfile's `audit`
+# operation runs it, with `cargo audit`, before every release build.
+
+[advisories]
+version = 2
+# Yanked crates are refused as well as crates with an advisory.
+yanked = "deny"
+ignore = [
+    # TODO: move off `chrono` (timestamps in the cache index, run manifests
+    # and log headers) to a maintained date-time crate, then drop this.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; no known vulnerability" },
+]
+
+[licenses]
+version = 2
+# Every license in farm's dependency tree today. A new license needs a
+# deliberate addition here.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "MPL-2.0",
+    "Zlib",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# farm makes no network connections: no HTTP, TLS or socket client may
+# enter the tree, not even through a dependency.
+deny = [
+    { crate = "reqwest" },
+    { crate = "hyper" },
+    { crate = "ureq" },
+    { crate = "curl" },
+    { crate = "isahc" },
+    { crate = "attohttpc" },
+    { crate = "surf" },
+    { crate = "h2" },
+    { crate = "rustls" },
+    { crate = "native-tls" },
+    { crate = "openssl" },
+    { crate = "tokio" },
+    { crate = "async-std" },
+]
+
+[sources]
+# crates.io only: no other registry, no git dependencies.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

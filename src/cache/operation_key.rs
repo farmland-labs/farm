@@ -1,11 +1,12 @@
 //! SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Target key computation for cache lookups
+//! Operation key computation for cache lookups
 //!
-//! A target key uniquely identifies a build target's expected output based on:
+//! An operation key uniquely identifies an operation's expected output based on:
 //! - Input files (content hash of files matching glob patterns)
 //! - Command to execute
 //! - Declared environment variables
+//! - The run's [`KeyScope`]: variant, target platform and host platform
 //!
 //! File hashing is parallelized using rayon for performance with large file sets.
 //! Determinism is guaranteed by sorting files before combining hashes.
@@ -20,9 +21,9 @@ use crate::vendor::parse::EnvValue;
 use crate::vendor::log::{trace, debug, warn};
 use rayon::prelude::*;
 
-/// A computed target key that uniquely identifies a build configuration
+/// A computed operation key that uniquely identifies a build configuration
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
-pub struct TargetKey {
+pub struct OperationKey {
     /// Hash of all input file contents
     pub inputs_hash: String,
     /// Hash of the command string
@@ -33,20 +34,33 @@ pub struct TargetKey {
     pub key: String,
 }
 
-impl TargetKey {
+impl OperationKey {
     /// Get the short form of the key (first 12 chars)
     pub fn short(&self) -> &str {
         &self.key[..12.min(self.key.len())]
     }
 }
 
-impl std::fmt::Display for TargetKey {
+impl std::fmt::Display for OperationKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.key)
     }
 }
 
-/// Compute a target key from operation inputs
+/// What a run is built for, beyond its inputs. Every part is in the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyScope<'a> {
+    /// Build variant (`FARM_VARIANT`)
+    pub variant: &'a str,
+    /// Target platform (`FARM_TARGET`)
+    pub target: &'a str,
+    /// Host platform (`FARM_HOST`). In the key because tools are host
+    /// binaries: a shared cache must not hand an output built on one host
+    /// to a build on another.
+    pub host: &'a str,
+}
+
+/// Compute an operation key from operation inputs
 ///
 /// # Arguments
 /// * `workspace` - Base directory for resolving glob patterns
@@ -54,20 +68,22 @@ impl std::fmt::Display for TargetKey {
 /// * `command` - The command to execute
 /// * `declared_env` - Environment variables declared in the Farmfile
 /// * `stage_name` - Name of the stage (for logging)
+/// * `scope` - Variant, target and host of the run
 ///
 /// # Returns
-/// - `Ok(Some(TargetKey))` - valid inputs, here's the key for cache lookup
+/// - `Ok(Some(OperationKey))` - valid inputs, here's the key for cache lookup
 /// - `Ok(None)` - inputs declared but 0 files matched (uncacheable)
 /// - `Err(...)` - error computing key
-pub fn compute_target_key(
+pub fn compute_operation_key(
     workspace: &Path,
     inputs: &[String],
     command: &str,
     declared_env: &HashMap<String, EnvValue>,
     stage_name: &str,
-    variant: &str,
-) -> Result<Option<TargetKey>, String> {
-    debug!(stage = %stage_name, inputs = inputs.len(), variant = %variant, "Computing target key");
+    scope: &KeyScope<'_>,
+) -> Result<Option<OperationKey>, String> {
+    let KeyScope { variant, target, host } = *scope;
+    debug!(stage = %stage_name, inputs = inputs.len(), variant = %variant, target = %target, host = %host, "Computing operation key");
     trace!("  workspace: {}", workspace.display());
     trace!("  inputs: {:?}", inputs);
     trace!("  command: {}", command);
@@ -92,13 +108,18 @@ pub fn compute_target_key(
     let variant_hash = sha256_string(variant);
     trace!("  variant_hash: {}", &variant_hash[..16.min(variant_hash.len())]);
     
-    // Combine all hashes (including variant)
-    let combined = format!("{}{}{}{}", inputs_hash, command_hash, env_hash, variant_hash);
+    // Hash target and host: the same inputs built for another platform, or
+    // on another host, are another output
+    let platform_hash = sha256_string(&format!("{target}\n{host}"));
+    trace!("  platform_hash: {}", &platform_hash[..16.min(platform_hash.len())]);
+
+    // Combine all hashes (including variant, target and host)
+    let combined = format!("{}{}{}{}{}", inputs_hash, command_hash, env_hash, variant_hash, platform_hash);
     let key = sha256_string(&combined);
     
-    debug!(stage = %stage_name, key = %&key[..16.min(key.len())], "Computed target key");
+    debug!(stage = %stage_name, key = %&key[..16.min(key.len())], "Computed operation key");
     
-    Ok(Some(TargetKey {
+    Ok(Some(OperationKey {
         inputs_hash,
         command_hash,
         env_hash,
@@ -186,7 +207,7 @@ pub fn hash_file_patterns(workspace: &Path, patterns: &[String], stage_name: &st
     let start = std::time::Instant::now();
     
     // Hash files (parallel or sequential) -> Vec<(relative_path, hash, bytes)>
-    let file_hashes: Result<Vec<(String, String, u64)>, String> = if use_parallel {
+    let file_hashes: Result<Vec<(Vec<u8>, String, u64)>, String> = if use_parallel {
         trace!("Using parallel hashing for {} files", file_count);
         all_files
             .par_iter()
@@ -208,8 +229,8 @@ pub fn hash_file_patterns(workspace: &Path, patterns: &[String], stage_name: &st
     let mut total_bytes: u64 = 0;
     
     for (rel_path, hash, bytes) in &file_hashes {
-        trace!("  hashed: {} ({} bytes)", rel_path, bytes);
-        final_hasher.update(rel_path.as_bytes());
+        trace!("  hashed: {} ({} bytes)", String::from_utf8_lossy(rel_path), bytes);
+        final_hasher.update(rel_path);
         final_hasher.update(b"\0");
         final_hasher.update(hash.as_bytes());
         final_hasher.update(b"\0");
@@ -230,13 +251,17 @@ pub fn hash_file_patterns(workspace: &Path, patterns: &[String], stage_name: &st
 }
 
 /// Hash a single file and return (relative_path, hash, bytes_read)
-fn hash_single_file(workspace: &Path, path: &Path) -> Result<(String, String, u64), String> {
+///
+/// The path is kept as raw bytes: a lossy UTF-8 conversion would map
+/// distinct non-UTF-8 names to the same string.
+fn hash_single_file(workspace: &Path, path: &Path) -> Result<(Vec<u8>, String, u64), String> {
     // Get relative path for deterministic key
-    let rel_path_str = if let Ok(rel_path) = path.strip_prefix(workspace) {
-        rel_path.to_string_lossy().to_string()
-    } else {
-        path.to_string_lossy().to_string()
-    };
+    let rel_path_bytes = path
+        .strip_prefix(workspace)
+        .unwrap_or(path)
+        .as_os_str()
+        .as_encoded_bytes()
+        .to_vec();
     
     // Hash file content
     let mut hasher = Sha256::new();
@@ -263,7 +288,7 @@ fn hash_single_file(workspace: &Path, path: &Path) -> Result<(String, String, u6
         }
     }
     
-    Ok((rel_path_str, hex::encode(hasher.finalize()), total_bytes))
+    Ok((rel_path_bytes, hex::encode(hasher.finalize()), total_bytes))
 }
 
 /// Hash a string using SHA-256
@@ -312,6 +337,10 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    fn scope(variant: &str) -> KeyScope<'_> {
+        KeyScope { variant, target: "linux-x86_64", host: "linux-x86_64" }
+    }
     
     // ========================================================================
     // Basic Hash Tests
@@ -329,8 +358,8 @@ mod tests {
     }
     
     #[test]
-    fn test_target_key_short() {
-        let key = TargetKey {
+    fn test_operation_key_short() {
+        let key = OperationKey {
             inputs_hash: "abc123".to_string(),
             command_hash: "def456".to_string(),
             env_hash: "ghi789".to_string(),
@@ -506,22 +535,21 @@ mod tests {
     }
     
     #[test]
-    fn test_compute_target_key_returns_none_when_zero_files_match() {
+    fn test_compute_operation_key_returns_none_when_zero_files_match() {
         let temp = TempDir::new().unwrap();
         let env = HashMap::new();
         
         // Pattern that matches nothing
-        let result = compute_target_key(
+        let result = compute_operation_key(
             temp.path(),
             &["*.nonexistent".to_string()],
             "echo hello",
             &env,
-            "test-stage",
-            "default",
+            "test-stage", &scope("default"),
         ).unwrap();
         
         assert!(result.is_none(), 
-            "compute_target_key should return None when inputs match 0 files");
+            "compute_operation_key should return None when inputs match 0 files");
     }
     
     // ========================================================================
@@ -683,8 +711,8 @@ mod tests {
         let env = HashMap::new();
         let inputs = vec!["src.rs".to_string()];
         
-        let key1 = compute_target_key(temp.path(), &inputs, "cargo build", &env, "build", "default").unwrap().unwrap();
-        let key2 = compute_target_key(temp.path(), &inputs, "cargo build --release", &env, "build", "default").unwrap().unwrap();
+        let key1 = compute_operation_key(temp.path(), &inputs, "cargo build", &env, "build", &scope("default")).unwrap().unwrap();
+        let key2 = compute_operation_key(temp.path(), &inputs, "cargo build --release", &env, "build", &scope("default")).unwrap().unwrap();
         
         assert_ne!(key1.key, key2.key, "Different command should produce different key");
         assert_ne!(key1.command_hash, key2.command_hash);
@@ -700,19 +728,34 @@ mod tests {
         let env = HashMap::new();
         let inputs = vec!["src.rs".to_string()];
         
-        let key1 = compute_target_key(temp.path(), &inputs, "echo hello", &env, "test", "default").unwrap().unwrap();
-        let key2 = compute_target_key(temp.path(), &inputs, "echo  hello", &env, "test", "default").unwrap().unwrap();
+        let key1 = compute_operation_key(temp.path(), &inputs, "echo hello", &env, "test", &scope("default")).unwrap().unwrap();
+        let key2 = compute_operation_key(temp.path(), &inputs, "echo  hello", &env, "test", &scope("default")).unwrap().unwrap();
         
         assert_ne!(key1.command_hash, key2.command_hash, 
             "Whitespace differences in command should produce different hash");
     }
     
     // ========================================================================
-    // Target Key Composition Tests
+    // Operation Key Composition Tests
     // ========================================================================
     
     #[test]
-    fn test_compute_target_key() {
+    fn test_key_includes_target_and_host() {
+        let temp = TempDir::new().unwrap();
+        fs::write(temp.path().join("main.c"), "int main;").unwrap();
+        let env = HashMap::new();
+        let key = |target, host| {
+            let scope = KeyScope { variant: "default", target, host };
+            compute_operation_key(temp.path(), &["main.c".to_string()], "cc", &env, "compile", &scope).unwrap().unwrap().key
+        };
+        let native = key("linux-x86_64", "linux-x86_64");
+        assert_ne!(native, key("linux-aarch64", "linux-x86_64"), "another target is another output");
+        assert_ne!(native, key("linux-x86_64", "macos-aarch64"), "another host is another output");
+        assert_eq!(native, key("linux-x86_64", "linux-x86_64"));
+    }
+
+    #[test]
+    fn test_compute_operation_key() {
         let temp = TempDir::new().unwrap();
         let file_path = temp.path().join("src.rs");
         fs::write(&file_path, "fn main() {}").unwrap();
@@ -720,13 +763,12 @@ mod tests {
         let mut env = HashMap::new();
         env.insert("RUST_VERSION".to_string(), EnvValue::Explicit("1.75".to_string()));
         
-        let key = compute_target_key(
+        let key = compute_operation_key(
             temp.path(),
             &["src.rs".to_string()],
             "cargo build",
             &env,
-            "build",
-            "default",
+            "build", &scope("default"),
         ).unwrap().unwrap();
         
         assert_eq!(key.key.len(), 64);
@@ -736,17 +778,17 @@ mod tests {
     }
     
     #[test]
-    fn test_compute_target_key_deterministic() {
+    fn test_compute_operation_key_deterministic() {
         let temp = TempDir::new().unwrap();
         let file_path = temp.path().join("main.c");
         fs::write(&file_path, "#include <stdio.h>").unwrap();
         
         let env = HashMap::new();
         
-        let key1 = compute_target_key(temp.path(), &["main.c".to_string()], "gcc", &env, "compile", "default").unwrap().unwrap();
-        let key2 = compute_target_key(temp.path(), &["main.c".to_string()], "gcc", &env, "compile", "default").unwrap().unwrap();
+        let key1 = compute_operation_key(temp.path(), &["main.c".to_string()], "gcc", &env, "compile", &scope("default")).unwrap().unwrap();
+        let key2 = compute_operation_key(temp.path(), &["main.c".to_string()], "gcc", &env, "compile", &scope("default")).unwrap().unwrap();
         
-        assert_eq!(key1, key2, "Same inputs should produce identical target keys");
+        assert_eq!(key1, key2, "Same inputs should produce identical operation keys");
     }
     
     #[test]
@@ -761,8 +803,8 @@ mod tests {
         env2.insert("RUSTFLAGS".to_string(), EnvValue::Explicit("-O3".to_string()));
         
         let inputs = vec!["src.rs".to_string()];
-        let key1 = compute_target_key(temp.path(), &inputs, "cargo build", &env1, "build", "default").unwrap().unwrap();
-        let key2 = compute_target_key(temp.path(), &inputs, "cargo build", &env2, "build", "default").unwrap().unwrap();
+        let key1 = compute_operation_key(temp.path(), &inputs, "cargo build", &env1, "build", &scope("default")).unwrap().unwrap();
+        let key2 = compute_operation_key(temp.path(), &inputs, "cargo build", &env2, "build", &scope("default")).unwrap().unwrap();
         
         assert_ne!(key1.key, key2.key, "Different env should produce different key");
         assert_ne!(key1.env_hash, key2.env_hash);

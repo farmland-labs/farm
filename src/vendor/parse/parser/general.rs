@@ -26,7 +26,7 @@ pub fn version_line(input: &str) -> IResult<&str, u32> {
     Ok((input, version))
 }
 
-/// `work_single_line` parses a commandline as it would be called on the shell,
+/// `command_single_line` parses a commandline (of `field`: `work:` or `probe:`) as it would be called on the shell,
 /// optionally followed by indented continuation lines that are folded into the
 /// command with a single space joining each.
 ///
@@ -39,9 +39,9 @@ pub fn version_line(input: &str) -> IResult<&str, u32> {
 ///           --output type=local,dest=dist
 ///           .                               =>  "docker buildx build --platform linux/amd64 --output type=local,dest=dist ."
 /// ```
-fn work_single_line(input: &str) -> IResult<&str, String> {
+fn command_single_line<'a>(field: &'static str, input: &'a str) -> IResult<&'a str, String> {
     let (input, (_, _, line)) = (
-        tag("work:"),
+        tag(field),
         space1,
         line_until_end
     ).parse(input)?;
@@ -52,7 +52,7 @@ fn work_single_line(input: &str) -> IResult<&str, String> {
     // Field names / directives that should NEVER be swallowed as a work
     // continuation, even when accidentally indented.
     const FIELD_PREFIXES: &[&str] = &[
-        "work:", "after:", "help:", "input:", "output:", "env:", "variant:",
+        "work:", "probe:", "after:", "help:", "input:", "output:", "env:", "variant:", "requires_host:",
         "//!", "//", "#",
     ];
 
@@ -90,7 +90,7 @@ fn work_single_line(input: &str) -> IResult<&str, String> {
     }
 }
 
-/// `work_verbatim_block` parses a `work:` with nothing after it on the line, the
+/// `command_verbatim_block` parses a `work:` (or `probe:`) with nothing after it on the line, the
 /// same multi-line shape as `input:` / `output:`. Every following line that is
 /// indented (or blank) belongs to the script, which is kept verbatim after
 /// removing the leading whitespace common to all non-blank lines. The block ends
@@ -108,10 +108,10 @@ fn work_single_line(input: &str) -> IResult<&str, String> {
 ///         npm ci
 ///         npm run build       =>  "cd farmland-website\nnpm ci\nnpm run build"
 /// ```
-fn work_verbatim_block(input: &str) -> IResult<&str, String> {
+fn command_verbatim_block<'a>(field: &'static str, input: &'a str) -> IResult<&'a str, String> {
     use nom::error::{Error, ErrorKind};
 
-    let (input, _) = (tag("work:"), space0, line_ending).parse(input)?;
+    let (input, _) = (tag(field), space0, line_ending).parse(input)?;
 
     let mut lines: Vec<&str> = Vec::new();
     let mut remaining = input;
@@ -134,7 +134,7 @@ fn work_verbatim_block(input: &str) -> IResult<&str, String> {
     }
 
     // An empty block is a hard error, so `alt` does not fall back to
-    // `work_single_line` and silently run `|` as a command.
+    // `command_single_line` and silently run `|` as a command.
     if lines.is_empty() {
         return Err(nom::Err::Failure(Error::new(input, ErrorKind::Verify)));
     }
@@ -164,7 +164,18 @@ fn work_verbatim_block(input: &str) -> IResult<&str, String> {
 /// `work_line` parses either single-line or multi-line work commands.
 /// First tries the block format (bare `work:`), then falls back to single-line format.
 pub fn work_line(input: &str) -> IResult<&str, String> {
-    alt((work_verbatim_block, work_single_line)).parse(input)
+    alt((|i| command_verbatim_block("work:", i), |i| command_single_line("work:", i))).parse(input)
+}
+
+/// `probe_line` parses the command of an effect's `probe:` (farm ADR 0002),
+/// in the same single-line or block forms as `work:`.
+///
+/// # Examples
+/// ```text
+///     probe: ./deployed-version.sh     =>  "./deployed-version.sh"
+/// ```
+pub fn probe_line(input: &str) -> IResult<&str, String> {
+    alt((|i| command_verbatim_block("probe:", i), |i| command_single_line("probe:", i))).parse(input)
 }
 
 /// `help_line` parses a short, single-line description of an operation. It is
@@ -177,6 +188,30 @@ pub fn work_line(input: &str) -> IResult<&str, String> {
 pub fn help_line(input: &str) -> IResult<&str, String> {
     let (input, (_, _, text)) = (tag("help:"), space1, line_until_end).parse(input)?;
     Ok((input, text.trim().to_string()))
+}
+
+/// `requires_host_line` parses the host pattern an operation needs. The
+/// value is a single host pattern (see `crate::vendor::protocol::platform`) and is
+/// returned in canonical form; anything else does not parse, which makes
+/// it a hard error (a known field with an invalid value).
+///
+/// # Examples
+/// ```text
+///     requires_host: macos-*      =>  "macos-*"
+///     requires_host: darwin-arm64 =>  "macos-aarch64"
+/// ```
+// TODO: accept a list (any of) once a project needs it; crew then has to
+//       keep the per-operation grouping instead of a flat list per goal.
+pub fn requires_host_line(input: &str) -> IResult<&str, String> {
+    use nom::bytes::complete::take_till1;
+    use nom::combinator::map_res;
+
+    let pattern = map_res(take_till1(|c: char| c.is_whitespace()), |p: &str| {
+        crate::vendor::protocol::platform::HostPattern::parse(p).map(|p| p.to_string())
+    });
+    let (input, (_, _, pattern, _, _)) =
+        (tag("requires_host:"), space1, pattern, space0, line_ending).parse(input)?;
+    Ok((input, pattern))
 }
 
 /// `after_line` parses the dependency-operations list. Two equivalent forms
@@ -407,9 +442,10 @@ fn parse_list_field<'a>(field_tag: &str, input: &'a str) -> IResult<&'a str, Vec
     
     let (input, _) = tag(field_tag)(input)?;
     
-    // Pattern chars: alphanumeric, underscore, hyphen, dot, slash, asterisk, curly braces
+    // Pattern chars: alphanumeric, underscore, hyphen, dot, slash, asterisk, curly braces,
+    // and `$` for `${FARM_TARGET}` (the only expansion, see `crate::vendor::parse::pattern`)
     let pattern_char = |c: char| {
-        c.is_alphanumeric() || c == '_' || c == '-' || c == '.' || c == '/' || c == '*' || c == '{' || c == '}'
+        c.is_alphanumeric() || c == '_' || c == '-' || c == '.' || c == '/' || c == '*' || c == '{' || c == '}' || c == '$'
     };
     
     // Peek: check if next non-space character is newline (multi-line) or content (single-line)

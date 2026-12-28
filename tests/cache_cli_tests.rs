@@ -30,6 +30,7 @@ impl TestWorkspace {
 
     fn run_farm(&self, args: &[&str]) -> TestResult {
         let output = Command::new(env!("CARGO_BIN_EXE_farm"))
+            .env_remove("FARM_CTX")
             .args(args)
             .current_dir(self.path())
             .output()
@@ -43,29 +44,30 @@ impl TestWorkspace {
     }
 
     /// Create a fake cache entry by writing directly to the cache file
-    fn create_cache_entry(&self, target_key: &str, content_hash: &str, stage_name: &str) {
-        let cache_dir = self.path().join(".farm/cache");
+    fn create_cache_entry(&self, operation_key: &str, content_hash: &str, stage_name: &str) {
+        // Cache index of the default context (no git, no FARM_CTX).
+        let cache_dir = self.path().join(".farm/cache/_main");
         fs::create_dir_all(&cache_dir).expect("create cache dir");
         
-        let cache_file = cache_dir.join("goal-cache.json");
+        let cache_file = cache_dir.join("index.json");
         
         // Read existing or create new
         let mut metadata: serde_json::Value = if cache_file.exists() {
             let content = fs::read_to_string(&cache_file).expect("read cache");
             serde_json::from_str(&content).unwrap_or_else(|_| serde_json::json!({
-                "version": 1,
+                "version": 2,
                 "entries": {}
             }))
         } else {
             serde_json::json!({
-                "version": 1,
+                "version": 2,
                 "entries": {}
             })
         };
         
         // Add the entry
-        metadata["entries"][target_key] = serde_json::json!({
-            "target_key": target_key,
+        metadata["entries"][operation_key] = serde_json::json!({
+            "operation_key": operation_key,
             "content_hash": content_hash,
             "parcel_ref": null,
             "stage_name": stage_name,
@@ -129,17 +131,30 @@ fn test_cache_list_with_entries() {
 }
 
 #[test]
+fn test_cache_without_subcommand_lists() {
+    let ws = TestWorkspace::new();
+    ws.init_farm();
+    ws.create_cache_entry("k/abc123", "deadbeef1234", "build");
+
+    let bare = ws.run_farm(&["cache"]);
+    assert!(bare.success, "farm cache should succeed: {}", bare.stderr);
+    assert!(!bare.stdout.contains("Usage:"), "farm cache should list, not print help: {}", bare.stdout);
+    assert!(bare.stdout.contains("Cached operations") && bare.stdout.contains("build"),
+        "farm cache should print the list: {}", bare.stdout);
+}
+
+#[test]
 fn test_cache_list_long_format() {
     let ws = TestWorkspace::new();
     ws.init_farm();
     
-    ws.create_cache_entry("k/target-key-123456789", "hash123", "mybuild");
+    ws.create_cache_entry("k/operation-key-123456789", "hash123", "mybuild");
 
     let result = ws.run_farm(&["cache", "list", "--format", "long"]);
     assert!(result.success, "cache list --format long should succeed: {}", result.stderr);
     
-    // long format should show full target keys
-    assert!(result.stdout.contains("target-key") || result.stdout.contains("mybuild"),
+    // long format should show full operation keys
+    assert!(result.stdout.contains("operation-key") || result.stdout.contains("mybuild"),
         "Expected detailed entry in output: {}", result.stdout);
 }
 
@@ -178,37 +193,37 @@ fn test_cache_stats_with_entries() {
 }
 
 // =============================================================================
-// cache get tests
+// cache show tests
 // =============================================================================
 
 #[test]
-fn test_cache_get_by_prefix() {
+fn test_cache_show_by_prefix() {
     let ws = TestWorkspace::new();
     ws.init_farm();
     
     ws.create_cache_entry("k/abc123456", "deadbeef", "buildstage");
 
     // Get by prefix
-    let result = ws.run_farm(&["cache", "get", "abc"]);
+    let result = ws.run_farm(&["cache", "show", "abc"]);
     
     // Should find the entry by prefix
     assert!(result.success || result.stdout.contains("abc") || result.stderr.contains("abc"),
-        "cache get by prefix should find entry or show error: stdout={}, stderr={}", 
+        "cache show by prefix should find entry or show error: stdout={}, stderr={}", 
         result.stdout, result.stderr);
 }
 
 #[test]
-fn test_cache_get_not_found() {
+fn test_cache_show_not_found() {
     let ws = TestWorkspace::new();
     ws.init_farm();
 
-    let result = ws.run_farm(&["cache", "get", "nonexistent"]);
+    let result = ws.run_farm(&["cache", "show", "nonexistent"]);
     
     // Should report not found
     assert!(!result.success || result.stdout.to_lowercase().contains("not found") || 
             result.stderr.to_lowercase().contains("not found") ||
             result.stdout.is_empty(),
-        "cache get for nonexistent key should report not found");
+        "cache show for nonexistent key should report not found");
 }
 
 // =============================================================================
@@ -290,7 +305,7 @@ fn test_cache_help() {
     assert!(result.stdout.contains("list"));
     assert!(result.stdout.contains("stats"));
     assert!(result.stdout.contains("clear"));
-    assert!(result.stdout.contains("get"));
+    assert!(result.stdout.contains("show"));
     assert!(result.stdout.contains("remove"));
 }
 

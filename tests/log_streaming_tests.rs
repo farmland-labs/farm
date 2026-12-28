@@ -26,9 +26,10 @@ fn latest_split_logs(workspace: &std::path::Path, goal: &str, variant: &str) -> 
         .next()
         .expect("run should be recorded");
     let read = |suffix: &str| {
-        let path = run
-            .log_dir()
-            .join(format!("{}_{}_{}.log", goal, variant, suffix));
+        // `<goal>_<variant>_<target>`, from the run's manifest
+        let stem = run.log_stem().expect("manifest names the log");
+        assert!(stem.starts_with(&format!("{goal}_{variant}_")), "{stem}");
+        let path = run.log_dir().join(format!("{stem}_{suffix}.log"));
         std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("{} log should exist at {}: {}", suffix, path.display(), e))
     };
@@ -52,7 +53,7 @@ fn isolate_test_env() {
             "FARM_BUILD_ID",
             "FARM_FARMFILE",
             "FARM_VARIANT",
-            "FARM_TARGET",
+            "FARM_GOAL",
         ] {
             std::env::remove_var(var);
         }
@@ -98,7 +99,8 @@ work: printf 'line1\nline2\nline3\n'
     // Streamed merged output carries no per-stream framing, but keeps the
     // surrounding [farm] header/footer.
     assert!(!log.contains("[stdout]"), "merged log must not be framed:\n{log}");
-    assert!(log.contains("[farm] stage=greet"), "missing stage header:\n{log}");
+    let tag = farm::framing::tag_of(&log).expect("log opens with the run's tag");
+    assert!(log.contains(&format!("{tag} stage=greet")), "missing stage header:\n{log}");
     assert!(log.contains("exit_code=0 success=true"), "missing footer:\n{log}");
 }
 

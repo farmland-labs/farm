@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use chrono::{DateTime, Utc};
-use crate::vendor::log::info;
+use crate::vendor::log::{info, warn};
+use crate::vendor::protocol::ident;
 use crate::vendor::protocol::ContextManifest;
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +60,14 @@ pub enum ContextError {
     
     #[error("No workspace found")]
     NoWorkspace,
+
+    /// A build id or context name that is not safe as a path segment.
+    #[error("{0}")]
+    InvalidName(#[from] ident::IdentError),
+
+    /// A context name that branch-name sanitizing could not repair.
+    #[error("invalid context name: {0}")]
+    InvalidContextName(String),
 }
 
 /// Result type for context operations.
@@ -81,8 +90,8 @@ pub struct VcsHint {
 /// Immutable after invocation - used for CI replay
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Goal {
-    /// Target operation to achieve
-    pub target: String,
+    /// Goal name or operation label to achieve
+    pub name: String,
     /// Optional variant
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
@@ -96,9 +105,9 @@ pub struct Goal {
 }
 
 impl Goal {
-    pub fn new(target: &str, variant: Option<&str>, farmfile: &str, vcs_hint: Option<VcsHint>) -> Self {
+    pub fn new(name: &str, variant: Option<&str>, farmfile: &str, vcs_hint: Option<VcsHint>) -> Self {
         Self {
-            target: target.to_string(),
+            name: name.to_string(),
             variant: variant.map(|s| s.to_string()),
             farmfile: farmfile.to_string(),
             invoked_at: Utc::now(),
@@ -229,12 +238,21 @@ pub fn list_local_git_branches(workspace: &Path) -> Vec<String> {
 
 /// Resolve context name, treating "." as the current git branch.
 /// Returns None if "." is used but no git branch is detected.
-pub fn resolve_context_name(workspace: &Path, name: &str) -> Option<String> {
-    if name == "." {
-        current_git_branch(workspace)
+///
+/// The result is passed through [`sanitize_branch_name`], so it is always
+/// safe as a path segment; a name it cannot repair is an error.
+pub fn resolve_context_name(workspace: &Path, name: &str) -> Result<Option<String>> {
+    let raw = if name == "." {
+        match current_git_branch(workspace) {
+            Some(branch) => branch,
+            None => return Ok(None),
+        }
     } else {
-        Some(name.to_string())
-    }
+        name.to_string()
+    };
+    sanitize_branch_name(&raw)
+        .map(Some)
+        .map_err(ContextError::InvalidContextName)
 }
 
 /// Default branch / context name when no `--name` is given AND we can't
@@ -316,14 +334,18 @@ pub struct ContextPaths {
 
 impl ContextPaths {
     /// Create ContextPaths for a named context.
-    pub fn new(workspace: &Path, name: &str) -> Self {
+    ///
+    /// `name` must be a valid context name ([`ident::validate_ctx_name`]):
+    /// it becomes a directory under `.farm/ctx/`.
+    pub fn new(workspace: &Path, name: &str) -> Result<Self> {
+        ident::validate_ctx_name(name)?;
         let ctx_dir = workspace.join(".farm").join("ctx").join(name);
-        Self {
+        Ok(Self {
             name: name.to_string(),
             workspace: workspace.to_path_buf(),
             ctx_dir: ctx_dir.clone(),
             mnt_dir: ctx_dir.join("mnt"),
-        }
+        })
     }
 
     /// Path to goal.json (immutable after invocation).
@@ -387,10 +409,15 @@ pub struct RunPaths {
 
 impl RunPaths {
     /// Create RunPaths for a build_id within a context.
-    pub fn new(workspace: &Path, build_id: &str, ctx_name: &str) -> Self {
+    ///
+    /// Both values become directory names under `.farm/` and are validated
+    /// ([`ident::validate_build_id`], [`ident::validate_ctx_name`]).
+    pub fn new(workspace: &Path, build_id: &str, ctx_name: &str) -> Result<Self> {
+        ident::validate_build_id(build_id)?;
+        ident::validate_ctx_name(ctx_name)?;
         let run_dir = workspace.join(".farm").join("run").join(build_id);
         let mnt_dir = workspace.join(".farm").join("ctx").join(ctx_name).join("mnt");
-        Self {
+        Ok(Self {
             workspace: workspace.to_path_buf(),
             build_id: build_id.to_string(),
             ctx_name: ctx_name.to_string(),
@@ -400,7 +427,7 @@ impl RunPaths {
             log_dir: run_dir.join("log"),
             mnt_dir,
             auto_initialized: false,
-        }
+        })
     }
 
     /// Check if run directory exists.
@@ -460,7 +487,8 @@ impl RunPaths {
 ///
 /// Returns RunPaths with all the paths needed for the run.
 pub fn init_run(workspace: &Path, build_id: &str, ctx_name: &str) -> Result<RunPaths> {
-    let mut paths = RunPaths::new(workspace, build_id, ctx_name);
+    let mut paths = RunPaths::new(workspace, build_id, ctx_name)?;
+    crate::farm_dir::check(&workspace.join(".farm"))?;
 
     // Auto-create the branch context if it's not there yet. Equivalent to
     // calling `farm ctx branch init --name {ctx_name}` first; lets the
@@ -486,7 +514,7 @@ pub fn init_run(workspace: &Path, build_id: &str, ctx_name: &str) -> Result<RunP
     // Update .farm/ctx/current to point to this context
     let current_file = workspace.join(".farm").join("ctx").join("current");
     fs::create_dir_all(current_file.parent().unwrap())?;
-    fs::write(&current_file, format!("{}\n", ctx_name))?;
+    crate::private_fs::write_private(&current_file, format!("{}\n", ctx_name))?;
 
     Ok(paths)
 }
@@ -548,11 +576,17 @@ pub fn workspace_dir() -> Result<PathBuf> {
 /// Get the current context name.
 /// Priority: FARM_CTX env var → .farm/ctx/current file → current git branch
 /// → `FARM_DEFAULT_CTX_NAME` ("_main").
+///
+/// Every source passes through [`sanitize_branch_name`]; a value it cannot
+/// repair is skipped with a warning and the next source is used.
 pub fn current_context_name(workspace: &Path) -> String {
     // 1. FARM_CTX environment variable
     if let Ok(ctx) = std::env::var("FARM_CTX") {
         if !ctx.is_empty() {
-            return ctx;
+            match sanitize_branch_name(&ctx) {
+                Ok(name) => return name,
+                Err(e) => warn!(error = %e, "Ignoring invalid FARM_CTX"),
+            }
         }
     }
 
@@ -561,7 +595,10 @@ pub fn current_context_name(workspace: &Path) -> String {
     if let Ok(content) = fs::read_to_string(&current_file) {
         let name = content.trim();
         if !name.is_empty() {
-            return name.to_string();
+            match sanitize_branch_name(name) {
+                Ok(name) => return name,
+                Err(e) => warn!(error = %e, "Ignoring invalid .farm/ctx/current"),
+            }
         }
     }
 
@@ -573,7 +610,7 @@ pub fn current_context_name(workspace: &Path) -> String {
 pub fn resolve_context() -> Result<ContextPaths> {
     let workspace = find_workspace()?;
     let name = current_context_name(&workspace);
-    Ok(ContextPaths::new(&workspace, &name))
+    ContextPaths::new(&workspace, &name)
 }
 
 /// Default build_id used by direct CLI invocations when no explicit
@@ -633,7 +670,8 @@ pub fn list_contexts(workspace: &Path) -> Result<Vec<(String, Option<Goal>)>> {
 
 /// Create a new context
 pub fn create_context(workspace: &Path, name: &str) -> Result<ContextPaths> {
-    let ctx = ContextPaths::new(workspace, name);
+    let ctx = ContextPaths::new(workspace, name)?;
+    crate::farm_dir::check(&workspace.join(".farm"))?;
     if ctx.exists() {
         return Err(ContextError::ContextExists(name.to_string()));
     }
@@ -648,7 +686,8 @@ pub fn create_context(workspace: &Path, name: &str) -> Result<ContextPaths> {
 
 /// Switch to a context (updates .farm/ctx/current)
 pub fn switch_context(workspace: &Path, name: &str) -> Result<ContextPaths> {
-    let ctx = ContextPaths::new(workspace, name);
+    let ctx = ContextPaths::new(workspace, name)?;
+    crate::farm_dir::check(&workspace.join(".farm"))?;
     if !ctx.exists() {
         return Err(ContextError::ContextNotFound(name.to_string()));
     }
@@ -656,7 +695,7 @@ pub fn switch_context(workspace: &Path, name: &str) -> Result<ContextPaths> {
     // Update .farm/ctx/current (which context is active)
     let current_file = workspace.join(".farm").join("ctx").join("current");
     fs::create_dir_all(current_file.parent().unwrap())?;
-    fs::write(&current_file, format!("{}\n", name))?;
+    crate::private_fs::write_private(&current_file, format!("{}\n", name))?;
     
     Ok(ctx)
 }
@@ -669,12 +708,12 @@ pub fn delete_context(workspace: &Path, name: &str) -> Result<()> {
         return Err(ContextError::CannotDeleteCurrent(name.to_string()));
     }
     
-    let ctx = ContextPaths::new(workspace, name);
+    let ctx = ContextPaths::new(workspace, name)?;
     if !ctx.exists() {
         return Err(ContextError::ContextNotFound(name.to_string()));
     }
     
-    fs::remove_dir_all(&ctx.ctx_dir)?;
+    crate::farm_dir::remove(&workspace.join(".farm"), &ctx.ctx_dir)?;
     Ok(())
 }
 
@@ -692,7 +731,7 @@ pub fn read_goal(ctx: &ContextPaths) -> Result<Option<Goal>> {
 pub fn write_goal(ctx: &ContextPaths, goal: &Goal) -> Result<()> {
     let goal_path = ctx.goal_json();
     fs::create_dir_all(goal_path.parent().unwrap())?;
-    fs::write(&goal_path, serde_json::to_string_pretty(&goal)?)?;
+    crate::private_fs::write_private(&goal_path, serde_json::to_string_pretty(&goal)?)?;
     Ok(())
 }
 
@@ -710,7 +749,7 @@ pub fn read_state(ctx: &ContextPaths) -> Result<Option<State>> {
 pub fn write_state(ctx: &ContextPaths, state: &State) -> Result<()> {
     let current_path = ctx.state_json();
     fs::create_dir_all(current_path.parent().unwrap())?;
-    fs::write(&current_path, serde_json::to_string_pretty(&state)?)?;
+    crate::private_fs::write_private(&current_path, serde_json::to_string_pretty(&state)?)?;
     Ok(())
 }
 
@@ -732,7 +771,14 @@ pub fn read_context(paths: &RunPaths) -> Result<ContextManifest> {
         return Err(ContextError::ContextFileNotFound(context_path));
     }
 
-    let bytes = fs::read(&context_path)?;
+    // Read at most one byte past the cap: a larger file is refused by
+    // `from_json_slice` without being loaded whole.
+    let mut bytes = Vec::new();
+    {
+        use std::io::Read;
+        let cap = crate::vendor::protocol::MAX_MANIFEST_BYTES as u64 + 1;
+        fs::File::open(&context_path)?.take(cap).read_to_end(&mut bytes)?;
+    }
     let manifest = ContextManifest::from_json_slice(&bytes)
         .map_err(|e| ContextError::ManifestInvalid(context_path.clone(), e.to_string()))?;
     Ok(manifest)
@@ -745,7 +791,7 @@ pub fn write_context(paths: &RunPaths, manifest: &ContextManifest) -> Result<()>
         fs::create_dir_all(parent)?;
     }
     let content = serde_json::to_string_pretty(manifest)?;
-    fs::write(&context_path, content)?;
+    crate::private_fs::write_private(&context_path, content)?;
     Ok(())
 }
 
@@ -799,7 +845,7 @@ mod tests {
     
     #[test]
     fn test_mount_path() {
-        let ctx = ContextPaths::new(Path::new("/workspace"), "default");
+        let ctx = ContextPaths::new(Path::new("/workspace"), "default").unwrap();
 
         // Without variant
         assert_eq!(
@@ -816,7 +862,7 @@ mod tests {
 
     #[test]
     fn test_context_paths() {
-        let ctx = ContextPaths::new(Path::new("/workspace"), "feature-branch");
+        let ctx = ContextPaths::new(Path::new("/workspace"), "feature-branch").unwrap();
 
         assert_eq!(ctx.name, "feature-branch");
         assert_eq!(ctx.ctx_dir, PathBuf::from("/workspace/.farm/ctx/feature-branch"));
@@ -842,6 +888,19 @@ mod tests {
         assert_eq!(current_context_name(workspace), "my-context");
     }
     
+    #[test]
+    fn oversized_context_manifest_is_refused() {
+        let temp = TempDir::new().unwrap();
+        let paths = RunPaths::new(temp.path(), "b1", "main").unwrap();
+        fs::create_dir_all(paths.context_json().parent().unwrap()).unwrap();
+        let big = vec![b' '; crate::vendor::protocol::MAX_MANIFEST_BYTES * 4];
+        fs::write(paths.context_json(), big).unwrap();
+        let err = read_context(&paths).unwrap_err().to_string();
+        // Only one byte past the cap was read.
+        let observed = format!("{} bytes", crate::vendor::protocol::MAX_MANIFEST_BYTES + 1);
+        assert!(err.contains(&observed), "{err}");
+    }
+
     #[test]
     fn test_create_and_switch_context() {
         isolate_env();

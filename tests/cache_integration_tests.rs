@@ -29,7 +29,7 @@ fn isolate_test_env() {
             "FARM_BUILD_ID",
             "FARM_FARMFILE",
             "FARM_VARIANT",
-            "FARM_TARGET",
+            "FARM_GOAL",
         ] {
             std::env::remove_var(var);
         }
@@ -478,6 +478,79 @@ work:
                "Stage without inputs should always execute (uncacheable)");
 }
 
+#[test]
+fn test_inputs_without_outputs_run_only_when_inputs_change() {
+    let ws = TestWorkspace::new();
+
+    ws.write_file("src/main.txt", "version 1");
+    ws.write_farmfile(r#"
+version: 1
+
+[operation.check]
+input: src/**/*.txt
+work:
+    echo "run" >> runs.log
+"#);
+
+    assert!(ws.run("check", "default", &[]).success);
+    let second = ws.run("check", "default", &[]);
+    assert!(second.success);
+    assert_eq!(ws.read_file("runs.log").matches("run").count(), 1,
+               "Unchanged inputs: the operation is skipped");
+    assert!(second.stdout.contains("Inputs unchanged") || second.stderr.contains("Inputs unchanged"),
+            "Skip is reported: {}", second.stdout);
+
+    ws.write_file("src/main.txt", "version 2");
+    assert!(ws.run("check", "default", &[]).success);
+    assert_eq!(ws.read_file("runs.log").matches("run").count(), 2,
+               "Changed inputs: the operation runs again");
+}
+
+#[test]
+fn test_inputs_without_outputs_failed_run_is_not_recorded() {
+    let ws = TestWorkspace::new();
+
+    ws.write_file("src/main.txt", "content");
+    ws.write_file("fail", "");
+    ws.write_farmfile(r#"
+version: 1
+
+[operation.check]
+input: src/**/*.txt
+work:
+    echo "run" >> runs.log
+    test ! -e fail
+"#);
+
+    assert!(!ws.run("check", "default", &[]).success);
+    fs::remove_file(ws.dir.path().join("fail")).unwrap();
+    assert!(ws.run("check", "default", &[]).success);
+    assert!(ws.run("check", "default", &[]).success);
+    assert_eq!(ws.read_file("runs.log").matches("run").count(), 2,
+               "A failed run records nothing; the next run executes, the one after is skipped");
+}
+
+#[test]
+fn test_outputs_without_inputs_always_run() {
+    let ws = TestWorkspace::new();
+
+    ws.write_farmfile(r#"
+version: 1
+
+[operation.gen]
+work:
+    echo "run" >> runs.log
+    echo out > out.txt
+output: out.txt
+"#);
+
+    for _ in 0..2 {
+        assert!(ws.run("gen", "default", &[]).success);
+    }
+    assert_eq!(ws.read_file("runs.log").matches("run").count(), 2,
+               "Without inputs nothing tells whether the outputs are stale");
+}
+
 // =============================================================================
 // Cache Clear and Remove
 // =============================================================================
@@ -568,7 +641,7 @@ output: output.txt
 // Symptom: with `--variant debug` then `--variant release` then
 // `--variant debug` again, the third run re-executes instead of
 // hitting the cache entry seeded by run #1. The cache key
-// derivation in `farm/src/cache/target_key.rs:90` does fold the
+// derivation in `farm/src/cache/operation_key.rs:90` does fold the
 // variant into the SHA so K_debug ≠ K_release, but something in
 // the restore path appears to be invalidating K_debug after
 // release runs. Possibly cache restoration fails when the

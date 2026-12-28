@@ -26,7 +26,7 @@
 //!
 //! ## What's intentionally *not* hashed
 //!
-//! - Input file contents (that's `target_key` / cache key).
+//! - Input file contents (that's `operation_key` / cache key).
 //! - Env values (only env *keys* go in — values change without
 //!   identity changing).
 //! - Workspace path, build_id, timestamps, host.

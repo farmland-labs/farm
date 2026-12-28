@@ -6,15 +6,45 @@
 //! Could use something like petgraph crate for dependency resolution
 //! Validates that there are no circular dependencies
 
+mod hints;
+mod shared;
+mod tree;
+
 use std::collections::HashMap;
-use petgraph::graph::{DiGraph, NodeIndex};
-use crate::vendor::parse::CacheConfig;
+use std::sync::Arc;
+use petgraph::graph::DiGraph;
+use crate::vendor::parse::{CacheConfig, TargetDecl};
+pub use hints::no_input_hint;
+pub use shared::SharedEffect;
 pub use crate::{env::CapturedEnv, stage::Stage, task::{Task as RuntimeTask, Exec}};
 
 pub type Variant = String;
 pub type Label = String;
 pub type Tag = String;
 pub type Shell = String;
+
+/// The task that runs `command` (a `work:` line or block, or a `probe:`).
+pub fn shell_exec(command: &str) -> Exec {
+    // Run shell commands through a shell to support variable expansion
+    // On Unix: /bin/sh -c "command"
+    // On Windows: cmd /C "command"
+    //
+    // Multi-line scripts (bare `work:` blocks) run with `-e` so a
+    // failing line fails the operation instead of being silently
+    // followed by the next line (Makefile-recipe semantics).
+    // TODO: Windows `cmd /C` does not run multi-line scripts; needs a
+    //       temp .cmd file or PowerShell for multi-line `work:` blocks.
+    #[cfg(unix)]
+    let args = if command.contains('\n') {
+        vec!["/bin/sh", "-e", "-c", command]
+    } else {
+        vec!["/bin/sh", "-c", command]
+    };
+    #[cfg(windows)]
+    let args = vec!["cmd", "/C", command];
+
+    Exec::from(args)
+}
 
 
 #[derive(Debug)]
@@ -29,6 +59,9 @@ pub struct Plan {
     goals_by_operation: HashMap<String, String>,
     /// Global cache configuration from `[cache]` section
     pub cache: Option<CacheConfig>,
+    /// Targets from the `[target]` section; `None` without one (the only
+    /// target is then the host). See [`crate::target`].
+    pub targets: Option<Vec<TargetDecl>>,
     graph: DiGraph<String, ()>,
 }
 
@@ -49,6 +82,7 @@ impl Plan {
             goals: HashMap::new(),
             goals_by_operation: HashMap::new(),
             cache: None,
+            targets: None,
             graph: DiGraph::new(),
         }
     }
@@ -60,6 +94,7 @@ impl Plan {
         plan.globals = parsed.globals;
         plan.variants = parsed.variants;
         plan.cache = parsed.cache;
+        plan.targets = parsed.targets;
         
         // Store both mappings for goal resolution and display
         plan.goals = parsed.goals.clone();
@@ -75,31 +110,17 @@ impl Plan {
             stage.inputs = parsed_operation.inputs;
             stage.outputs = parsed_operation.outputs;
             stage.declared_env = parsed_operation.declared_env;
+            stage.requires_host = parsed_operation.requires_host;
+            stage.effect = parsed_operation.effect;
+            if let Some(probe) = &parsed_operation.probe {
+                stage.probe = Some(Arc::new(Box::new(shell_exec(probe))));
+            }
             
             // Convert tasks
             for parsed_task in parsed_operation.tasks {
                 match parsed_task {
                     crate::parser::ParsedTask::Shell(shell_task) => {
-                        // Run shell commands through a shell to support variable expansion
-                        // On Unix: /bin/sh -c "command"
-                        // On Windows: cmd /C "command"
-                        //
-                        // Multi-line scripts (bare `work:` blocks) run with `-e` so a
-                        // failing line fails the operation instead of being silently
-                        // followed by the next line (Makefile-recipe semantics).
-                        // TODO: Windows `cmd /C` does not run multi-line scripts; needs a
-                        //       temp .cmd file or PowerShell for multi-line `work:` blocks.
-                        #[cfg(unix)]
-                        let args = if shell_task.command.contains('\n') {
-                            vec!["/bin/sh", "-e", "-c", &shell_task.command]
-                        } else {
-                            vec!["/bin/sh", "-c", &shell_task.command]
-                        };
-                        #[cfg(windows)]
-                        let args = vec!["cmd", "/C", &shell_task.command];
-                        
-                        let exec = Exec::from(args);
-                        stage.add_task(exec);
+                        stage.add_task(shell_exec(&shell_task.command));
                     }
                 }
             }
@@ -124,15 +145,9 @@ impl Plan {
         Ok(())
     }
 
-    /// Resolve a target string to an operation label.
-    /// If target is a goal name, returns the corresponding operation label.
-    /// Otherwise returns the target unchanged (assumed to be an operation label).
-    pub fn resolve_target(&self, target: &str) -> String {
-        if let Some(operation) = self.goals.get(target) {
-            operation.clone()
-        } else {
-            target.to_string()
-        }
+    /// The goals of the plan (`[goal]` section): goal name → operation label.
+    pub fn goals(&self) -> &HashMap<String, String> {
+        &self.goals
     }
 
     /// Returns the number of goals defined in the plan
@@ -240,239 +255,22 @@ impl Plan {
         debug!("=== End Graph Debug Dump ===");
     }
 
-    /// `  # <help>` suffix for an operation with a `help:` line, empty otherwise.
-    fn help_suffix(&self, label: &str, use_colors: bool) -> String {
-        use colored::*;
-        match self.stages.iter().find(|s| s.label == label).and_then(|s| s.help.as_deref()) {
-            Some(help) if use_colors => format!("  {}", format!("# {help}").dimmed()),
-            Some(help) => format!("  # {help}"),
-            None => String::new(),
-        }
-    }
-
     /// Pretty print the plan graph in a tree-like format
     pub fn pretty_print_graph(&self) -> String {
         self.pretty_print_graph_colored(false)
     }
-    
+
     /// Pretty print the plan graph in a tree-like format with optional colors
     pub fn pretty_print_graph_colored(&self, use_colors: bool) -> String {
-        use std::collections::HashSet;
-        
-        let mut output = String::new();
-        output.push_str("📋 Plan Dependency Graph:\n");
-        
-        // Find root nodes (nodes with no incoming edges)
-        let mut roots = Vec::new();
-        for node_idx in self.graph.node_indices() {
-            let has_incoming = self.graph
-                .neighbors_directed(node_idx, petgraph::Direction::Incoming)
-                .next()
-                .is_some();
-            
-            if !has_incoming {
-                roots.push(node_idx);
-            }
-        }
-        
-        if roots.is_empty() {
-            output.push_str("  (empty graph)\n");
-            return output;
-        }
-        
-        // Print tree starting from roots
-        let mut visited = HashSet::new();
-        for (i, root) in roots.iter().enumerate() {
-            let is_last_root = i == roots.len() - 1;
-            let root_connector = if is_last_root { 
-                "└─ " 
-            } else { 
-                "├─ " 
-            };
-            let root_child_prefix = if is_last_root { 
-                "   " 
-            } else { 
-                "│  " 
-            };
-            
-            self.print_node_tree_with_prefix_colored(&mut output, *root, root_connector, root_child_prefix, &mut visited, use_colors);
-        }
-        
-        output
-    }
-    
-    fn print_node_tree_with_prefix_colored(&self, output: &mut String, node_idx: NodeIndex, prefix: &str, child_prefix: &str, visited: &mut std::collections::HashSet<NodeIndex>, use_colors: bool) {
-        use colored::*;
-        if visited.contains(&node_idx) {
-            return;
-        }
-        visited.insert(node_idx);
-        
-        let node_name = &self.graph[node_idx];
-        
-        // Show goal name if this operation has a mapped goal (bold)
-        let goal_suffix = self.goals_by_operation.get(node_name)
-            .map(|goal| {
-                if use_colors {
-                    format!(" → {}", goal.yellow().bold())
-                } else {
-                    format!(" → {}", goal)
-                }
-            })
-            .unwrap_or_default();
-
-        let help_suffix = self.help_suffix(node_name, use_colors);
-
-        output.push_str(&format!("{}{}{}{}\n", prefix, node_name, goal_suffix, help_suffix));
-        
-        // Print children (nodes that depend on this one)
-        let children: Vec<_> = self.graph
-            .neighbors_directed(node_idx, petgraph::Direction::Outgoing)
-            .collect();
-        
-        for (i, child) in children.iter().enumerate() {
-            let is_last = i == children.len() - 1;
-            let child_connector = if is_last { "└─ " } else { "├─ " };
-            let child_child_prefix = if is_last { 
-                format!("{}   ", child_prefix)
-            } else { 
-                format!("{}│  ", child_prefix)
-            };
-            
-            self.print_node_tree_with_prefix_colored(
-                output, 
-                *child, 
-                &format!("{}{}", child_prefix, child_connector),
-                &child_child_prefix,
-                visited,
-                use_colors
-            );
-        }
+        format!("📋 Plan Dependency Graph (goal → dependencies; runs bottom-up):\n{}", self.render_tree(false, use_colors))
     }
 
     pub fn pretty_print_graph_verbose(&self) -> String {
         self.pretty_print_graph_verbose_colored(true) // verbose always uses colors when available
     }
-    
-    pub fn pretty_print_graph_verbose_colored(&self, use_colors: bool) -> String {
-        use std::collections::HashSet;
-        
-        let mut output = String::new();
-        output.push_str("📋 Plan Dependency Graph (verbose):\n");
-        
-        // Find root nodes (nodes with no incoming edges)
-        let mut roots = Vec::new();
-        for node_idx in self.graph.node_indices() {
-            let has_incoming = self.graph
-                .neighbors_directed(node_idx, petgraph::Direction::Incoming)
-                .next()
-                .is_some();
-            
-            if !has_incoming {
-                roots.push(node_idx);
-            }
-        }
-        
-        if roots.is_empty() {
-            output.push_str("  (empty graph)\n");
-            return output;
-        }
-        
-        // Print tree starting from roots
-        let mut visited = HashSet::new();
-        for (i, root) in roots.iter().enumerate() {
-            let is_last_root = i == roots.len() - 1;
-            let root_connector = if is_last_root { 
-                "└─ " 
-            } else { 
-                "├─ " 
-            };
-            let root_child_prefix = if is_last_root { 
-                "   " 
-            } else { 
-                "│  " 
-            };
-            
-            self.print_node_tree_verbose_with_prefix_colored(&mut output, *root, root_connector, root_child_prefix, &mut visited, use_colors);
-        }
-        
-        output
-    }
-    
-    fn print_node_tree_verbose_with_prefix_colored(&self, output: &mut String, node_idx: NodeIndex, prefix: &str, child_prefix: &str, visited: &mut std::collections::HashSet<NodeIndex>, use_colors: bool) {
-        use colored::*;
-        
-        if visited.contains(&node_idx) {
-            return;
-        }
-        visited.insert(node_idx);
-        
-        let node_name = &self.graph[node_idx];
-        
-        // Find stage info for this node
-        let stage = self.stages.iter()
-            .find(|s| s.label == *node_name);
-        
-        // Show goal name if this operation has a mapped goal (bold)
-        let goal_suffix = self.goals_by_operation.get(node_name)
-            .map(|goal| {
-                if use_colors {
-                    format!(" → {}", goal.bold())
-                } else {
-                    format!(" → {}", goal)
-                }
-            })
-            .unwrap_or_default();
-        
-        let task_count = stage
-            .map(|s| s.tasks.len())
-            .unwrap_or(0);
-        
-        let help_suffix = self.help_suffix(node_name, use_colors);
 
-        // Print stage header with task count
-        output.push_str(&format!("{}{}{}  [{} tasks]{}\n", prefix, node_name, goal_suffix, task_count, help_suffix));
-        
-        // Print tasks for this stage (with proper tree prefix)
-        if let Some(stage) = stage {
-            for task in stage.tasks.iter() {
-                let task_prefix = format!("{}│    ", child_prefix);
-                let task_cmd = task.label();
-                output.push_str(&format!("{}{}\n", task_prefix, task_cmd));
-            }
-        }
-        
-        // Print children (nodes that depend on this one)
-        let children: Vec<_> = self.graph
-            .neighbors_directed(node_idx, petgraph::Direction::Outgoing)
-            .collect();
-        
-        // Add connecting line to maintain tree structure if there were tasks above AND there are children
-        if let Some(stage) = stage {
-            if !stage.tasks.is_empty() && !children.is_empty() {
-                // Show proper vertical line continuation before children
-                output.push_str(&format!("{}│\n", child_prefix));
-            }
-        }
-        
-        for (i, child) in children.iter().enumerate() {
-            let is_last = i == children.len() - 1;
-            let child_connector = if is_last { "└─ " } else { "├─ " };
-            let child_child_prefix = if is_last { 
-                format!("{}   ", child_prefix)
-            } else { 
-                format!("{}│  ", child_prefix)
-            };
-            
-            self.print_node_tree_verbose_with_prefix_colored(
-                output, 
-                *child, 
-                &format!("{}{}", child_prefix, child_connector),
-                &child_child_prefix,
-                visited,
-                use_colors
-            );
-        }
+    pub fn pretty_print_graph_verbose_colored(&self, use_colors: bool) -> String {
+        format!("📋 Plan Dependency Graph (goal → dependencies; runs bottom-up, verbose):\n{}", self.render_tree(true, use_colors))
     }
 
 }

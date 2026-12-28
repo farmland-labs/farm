@@ -9,6 +9,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Write the internal notice file to the .farm directory.
 /// This is called when the .farm directory is first created.
+/// Also restricts the directory to its owner (see [`private_fs`]).
 pub fn write_farm_notice(farm_dir: &Path) {
     let notice_path = farm_dir.join("INTERNAL-DO-NOT-RELY.md");
     // Always rewrite so the version + command surface stays in sync with the
@@ -42,15 +43,30 @@ This directory is safe to delete - it will be recreated as needed.
 "#,
         version = VERSION
     );
-    let _ = std::fs::write(&notice_path, content);
+    // Never chmod or write through a symlinked `.farm` (see [`farm_dir`]).
+    if farm_dir::check(farm_dir).is_err() {
+        return;
+    }
+    let _ = private_fs::restrict_dir(farm_dir);
+    let _ = private_fs::write_private(&notice_path, content);
 }
 pub mod cmd;
+pub mod lifecycle;
+pub mod console;
+pub mod control_chars;
+pub mod framing;
 pub mod env;
+pub mod env_capture;
+pub mod dotenv;
+pub mod private_fs;
+pub mod farm_dir;
 pub mod task;
 pub mod stage;
+pub mod target;
 pub mod plan;
 pub mod build_logger;
 pub mod context;
+pub mod effect;
 pub mod engine;
 // Re-export tracing's base log macros at the crate root so the
 // `#[macro_export]` macros in `vendor/log/mod.rs` (e.g.

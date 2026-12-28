@@ -19,7 +19,7 @@ fn isolate_test_env() {
             "FARM_BUILD_ID",
             "FARM_FARMFILE",
             "FARM_VARIANT",
-            "FARM_TARGET",
+            "FARM_GOAL",
         ] {
             std::env::remove_var(var);
         }
@@ -102,15 +102,15 @@ fn test_env_section_does_not_override_reserved_farm_vars() {
     let temp_dir = TempDir::new().unwrap();
     let workspace = temp_dir.path();
 
-    // A user trying to set FARM_TARGET via [env] must not clobber the
+    // A user trying to set FARM_GOAL via [env] must not clobber the
     // reserved value farm injects for the running operation.
     let farmfile = r#"version: 1
 
 [env]
-FARM_TARGET=hacked
+FARM_GOAL=hacked
 
 [operation.show]
-work: echo "target=$FARM_TARGET"
+work: echo "goal=$FARM_GOAL"
 "#;
     fs::write(workspace.join("Farmfile"), farmfile).unwrap();
 
@@ -123,7 +123,50 @@ work: echo "target=$FARM_TARGET"
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "farm run should succeed. stdout={stdout}");
     assert!(
-        stdout.contains("target=show"),
-        "reserved FARM_TARGET must reflect the running operation, not [env]. stdout={stdout}"
+        stdout.contains("goal=show"),
+        "reserved FARM_GOAL must reflect the running operation, not [env]. stdout={stdout}"
     );
+}
+
+/// The goal is `FARM_GOAL`; `FARM_TARGET` is the target platform. Without
+/// a `[target]` section that is the host, and a Farmfile reading
+/// `FARM_TARGET` gets a warning (it may still mean the goal there).
+#[test]
+fn test_farm_target_is_no_longer_the_goal() {
+    isolate_test_env();
+    let temp_dir = TempDir::new().unwrap();
+    let workspace = temp_dir.path();
+
+    let farmfile = r#"version: 1
+
+[operation.show]
+work: echo "goal=$FARM_GOAL target=[$FARM_TARGET] host=[$FARM_HOST]"
+"#;
+    fs::write(workspace.join("Farmfile"), farmfile).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_farm"))
+        .current_dir(workspace)
+        .env_remove("FARM_TARGET")
+        .args(["run", "show", "--no-cache"])
+        .output()
+        .expect("Failed to execute farm");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "farm run should succeed. stderr={stderr}");
+    let host = farm::vendor::protocol::platform::detect_host().unwrap();
+    assert!(stdout.contains(&format!("goal=show target=[{host}] host=[{host}]")), "stdout={stdout}");
+    assert!(stderr.contains("uses FARM_TARGET") && stderr.contains("FARM_GOAL"), "stderr={stderr}");
+
+    // With a `[target]` section, FARM_TARGET clearly is the platform: no warning.
+    let farmfile = format!("version: 1\n\n[target]\n{host}\n\n[operation.show]\nwork: echo \"target=$FARM_TARGET\"\n");
+    fs::write(workspace.join("Farmfile"), farmfile).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_farm"))
+        .current_dir(workspace)
+        .args(["run", "show", "--no-cache"])
+        .output()
+        .expect("Failed to execute farm");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr={stderr}");
+    assert!(!stderr.contains("uses FARM_TARGET"), "stderr={stderr}");
 }

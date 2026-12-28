@@ -104,22 +104,36 @@ cargo install --path .
 # Show the parsed default Farmfile (no subcommand defaults to `plan`)
 farm
 
-# Run a target (and its dependencies)
+# Run a goal (and its dependencies)
 farm run build
+
+# Run an internal operation directly (warns: it is not exported as a goal)
+farm run build_app
+
+# Accept goals only, as build agents do (an operation name fails)
+farm run --goals-only build
 
 # Run with a specific variant
 farm run build --variant debug
 
+# Build for another target platform (listed in the Farmfile's [target] section)
+farm run build --target linux-x86_64-musl
+
+# Which targets does the Farmfile declare, and which can this machine build?
+farm targets
+
 # Use a specific Farmfile
 farm run build -f Farmfile.dev
 
-# Run only the target, skipping dependencies
+# Run only the goal, skipping dependencies
 farm run build --only
 
 # Run with verbose (debug) logging
 farm run build --verbose
 
-# View the build plan
+# View the build plan: each goal with what it runs first, and cache flags
+# (`io` = cached, `i-` = runs when inputs change, otherwise always runs,
+# `e`/`ep` = effect, without/with probe)
 farm plan
 
 # View plan in DOT format for visualization
@@ -146,15 +160,24 @@ version: 1
 debug
 release
 
+# Target platforms this project can build (selected with --target).
+# Optional: without it, the only target is this machine.
+[target]
+linux-x86_64
+macos-aarch64
+windows-x86_64: linux-x86_64
+
 # Environment variables injected into EVERY operation's command.
 [env]
 NODE_ENV=production
 RUST_LOG=warn
 
-# User-facing goal names mapped to operation labels (entry points).
+# The Farmfile's public interface: goal names mapped to operation labels.
+# A bare name exports the operation of the same name (`prepare: prepare`).
 [goal]
 build: build_app
 test: run_tests
+prepare
 
 [operation.prepare]
 work: mkdir -p build
@@ -186,10 +209,11 @@ Section reference:
 | Section | Purpose |
 |---------|---------|
 | `[variant]` | Build variants selectable via `--variant` |
+| `[target]` | Target platforms and the hosts that can cross-build them (see [Targets and hosts](#targets)) |
 | `[env]` | Env vars set for all operations (see [`[env]` Section](#env-section)) |
-| `[goal]` | Friendly goal names → operation labels |
+| `[goal]` | The public interface: goal names → operation labels; a bare name exports the operation of the same name. Build agents (`--goals-only`) can run goals only; other operations are internal |
 | `[cache]` | Global cache config (see [`[cache]` Configuration Section](#cache-configuration-section)) |
-| `[.<name>]` / `[operation.<name>]` | An operation: `work:`, `after:`, `help:`, `input:`, `output:`, `env:`, `variant:` (see [Operations](#operations)) |
+| `[.<name>]` / `[operation.<name>]` | An operation: `work:`, `after:`, `help:`, `input:`, `output:`, `env:`, `variant:`, `requires_host:` (see [Operations](#operations)) |
 
 ### <a id="operations"></a>Operations
 
@@ -201,11 +225,163 @@ drops the keyword. Fields:
 | `work: <cmd>` | One shell command. Repeatable; each `work:` runs in its own shell, in order. Indented lines below it are folded into the command (joined with a space). |
 | `work:` + indented lines | Nothing after `work:` (same shape as multi-line `input:`/`output:`): every following indented (or blank) line, de-indented, runs as **one** script with `sh -e` — `cd` carries over, and the first failing line fails the operation. The block ends at the first unindented line. Use shell `#` comments inside it. |
 | `after: a, b` | Operations that must run first (or one per indented line). |
-| `help: <text>` | One-line description, shown in `farm plan` (`build → goal  # text`) and in shell completion. |
-| `input:` / `output:` | Glob patterns (comma-separated or one per indented line). A `!` prefix excludes: a file is selected if it matches an include and no exclude, e.g. `!firmware/**`. `!dir/` is short for `!dir/**`. A list of only excludes is an error. Note `*` does not cross `/`; use `dir/**/*` for all files below `dir`. |
-| `env: KEY, KEY=value` | Env that is part of the cache key (see [Target Cache](#target-cache-system)). |
+| `help: <text>` | One-line description, shown in `farm plan` (`goal -> operation  # text`) and in shell completion. |
+| `input:` / `output:` | Glob patterns (comma-separated or one per indented line). A `!` prefix excludes: a file is selected if it matches an include and no exclude, e.g. `!firmware/**`. `!dir/` is short for `!dir/**`. A list of only excludes is an error. Note `*` does not cross `/`; use `dir/**/*` for all files below `dir`, or the shorthand `dir/` (a trailing `/` means everything below the directory, at any depth; the root `/` alone is not expanded). |
+| `env: KEY, KEY=value` | Env that is part of the cache key (see [Operation Cache](#operation-cache-system)). |
+| `requires_host: <pattern>` | The host this operation needs, e.g. `macos-*`. A run that includes it fails before anything runs on another host (see [Targets and hosts](#targets)). |
+
+In `input:` and `output:`, `${FARM_TARGET}` is replaced by the run's target
+platform, so each target's files get their own path:
+`output: dist/${FARM_TARGET}/app`. It is the only expansion; any other `$`
+in a pattern is an error.
 
 Farmfile comments (`//`, `#`) are whole-line only.
+
+### <a id="effects"></a>Effects: deploy, publish
+
+An operation that changes the world outside the workspace is declared as an
+**effect** with `[effect.name]` (there is no short form). Effects are never
+cached. Instead:
+
+- An effect that is **done** is skipped, whether it is requested directly
+  (`farm run deploy`) or pulled in as a dependency (`farm run postflight`
+  with `postflight` `after: deploy`). It counts as done when this farm
+  context ran it before for the same key (a **record**, like a cache hit),
+  or when its **probe** says so. `--no-cache` ignores records and runs it
+  anyway, e.g. after a rollback done outside farm.
+
+```ini
+[effect.deploy]
+after: b
+input: b.guard              # the effect's key: deploying other inputs is a new deploy
+env: DEPLOY_ENV             # staging and prod are different keys
+work: ./deploy.sh
+probe: ./deployed-version.sh   # optional: exit 0 = deployed, 1 = not
+
+[.postflight]
+after: deploy               # the chain stays intact
+work: ./smoke.sh
+```
+
+`farm run deploy` followed by `farm run postflight` deploys once. If
+`b.guard` changed in between, or this machine never deployed (a fresh
+checkout, another build agent) or a provided probe function says no, the deploy is not done, so `farm run postflight` deploys first and then runs the smoke test.
+A run never fails just because an effect has not run yet.
+
+| Effect | What farm does |
+|---|---|
+| done (record or probe) | skips it |
+| not done | runs it |
+| `--no-effects` / `FARM_NO_EFFECTS=1` | refuses every effect, even a requested one |
+
+**Parallel runs.** When several goals pull in the same effect, running them
+at the same time (for example as parallel pipeline stages) can run the
+effect twice at once. Separate farm runs cannot synchronize that, so farm
+only warns: `farm plan`, and `farm run` when not at a terminal, print a hint
+naming the goals. Make
+such an effect safe to run concurrently (a lock, idempotent steps), or run
+it once before the goals that need it.
+
+Records live in `.farm/effects/` (farm writes `.farm/.gitignore` so they are
+never committed). A record is removed before its effect runs and written only
+on success, so a failed or cancelled deploy runs again next time. Concurrent
+runs in one workspace share the records under a file lock; runs in other
+checkouts or on other machines are not seen. farm keeps dependencies and
+effects in order, it is not a distributed state manager: effects that can run
+from several places at once must be idempotent or guard themselves, and a
+probe is how farm sees their result.
+
+**Probes** reconcile against the real state, like a Terraform plan: with a
+probe, even `farm run deploy` only deploys when the probe says the system is
+not in the expected state, and after deploying farm runs the probe again and
+fails the effect if it still says no. The probe gets `FARM_EFFECT` (the
+label) and `FARM_EFFECT_KEY` (the key) and must be read-only. Exit `0` means
+satisfied, `1` not satisfied, anything else fails the run. A probe is also
+the only way an effect done on another machine, or by hand, counts as done:
+records belong to one workspace (shared by its farm contexts) and are never
+imported.
+
+`--no-cache` ignores records but still runs probes, so an effect without a
+probe runs again. Files a deploy script reads by itself (a sourced env file)
+belong in `input:`, so a change to them changes the key. The key also
+covers the effect's `work:`, `probe:`, `after:`, `env:` values and the
+`[env]` globals, so changing any of them redeploys; `output:`, `help:`,
+comments and other operations do not. An effect without `input:` runs
+only when its definition changes, and farm warns about it. `--no-effects`
+guards against **accidents** (a verify job that would deploy), not a
+security boundary: `work:` runs arbitrary code either way. See
+[ADR 0002](docs/adr/0002-effect-operations.md).
+
+### <a id="targets"></a>Targets and hosts
+
+A build is identified by **goal × variant × target**. The *target* is the
+platform a build produces; the *host* is the machine it runs on, detected
+by farm. Both are platform names: `<os>-<arch>[-<abi>]`, lowercase, e.g.
+`linux-x86_64`, `linux-x86_64-musl`, `macos-aarch64`, `wasi-wasm32`. The
+spelling follows Rust's `std::env::consts`, but the names are not compiler
+triples, and new ones need no farm release. `amd64`/`x64`, `arm64`,
+`darwin`/`osx` and `win` are accepted and normalized.
+
+```toml
+[target]
+linux-x86_64
+linux-x86_64-musl
+macos-aarch64
+macos-x86_64:   macos-aarch64
+windows-x86_64: linux-x86_64
+wasi-wasm32:    linux-*, macos-*
+```
+
+Each line is a target, optionally followed by the extra hosts that can
+cross-build it (`*` is allowed for a part: `linux-*`, `*-aarch64`, `*`).
+The native host is always allowed and never listed. A build is *native*
+when the host's os and arch are the target's; the abi is ignored, so
+`linux-x86_64-musl` is native on `linux-x86_64`.
+
+- **No `[target]` section:** the only target is the host. `--target` other
+  than the host is an error.
+- **`[target]` present:** `--target` must be one of the listed names.
+  Without `--target`, farm builds the one listed target that is native to
+  this host; if none or several are, it stops and lists the choices.
+- **Hostless targets** (`wasi-wasm32`, `none-thumbv7em`, or a project's own
+  name) have no native host, so they must list the hosts that build them.
+- **`requires_host:`** on an operation is a check, not a filter: if a run
+  includes the operation and the host does not match, the run fails before
+  any operation runs.
+
+Every check happens before anything runs:
+
+```text
+$ farm run build --target linux-x86_64        # on a Mac
+❌ linux-x86_64 cannot be built on macos-aarch64 (allowed hosts: linux-x86_64)
+
+$ farm targets
+host: macos-aarch64
+  linux-x86_64         not on this host (allowed: linux-x86_64)
+  macos-aarch64        native
+  macos-x86_64         cross (allowed: macos-aarch64)
+```
+
+farm does not know any compiler: it passes the names to the operations
+(`FARM_TARGET`, `FARM_TARGET_OS` … see [Environment
+Variables](#environment-variables)), and the project's scripts map them to
+their tools (a Rust triple, a Docker platform, …):
+
+```toml
+[.build_app]
+input: src/**, Cargo.toml, Cargo.lock
+output: dist/${FARM_TARGET}/app
+work:
+    case "$FARM_TARGET" in
+      linux-x86_64)  t=x86_64-unknown-linux-gnu ;;
+      macos-aarch64) t=aarch64-apple-darwin ;;
+    esac
+    cargo build --release --target "$t"
+    mkdir -p "dist/$FARM_TARGET" && cp "target/$t/release/app" "dist/$FARM_TARGET/"
+```
+
+The target and the host are part of every cache key, so one workspace keeps
+all targets warm instead of overwriting one output path.
 
 ### <a id="farmfile-compatibility"></a>Compatibility: unknown content is ignored
 
@@ -225,12 +401,84 @@ warning: Farmfile has 1 unrecognised part(s), ignored (use --strict to fail):
 Typos are not guessed at: a misspelled `afetr:` is an unknown field, so the
 dependency is dropped and reported. Use `--strict` (or `FARM_STRICT=1`) in CI
 and tests to turn every warning into an error. `farm plan --format structure`
-lists them under `warnings`.
+counts them in `unrecognised` (without their text).
 
 Still hard errors: a missing or unsupported `version:`, a **known** field with
 an invalid value (`after: @@bad`, an empty `work:` block), and semantic errors
-(dependency cycles, unknown `after:` targets, duplicate operations, goals
+(dependency cycles, unknown `after:` operations, duplicate operations, goals
 pointing to unknown operations).
+
+### Structure output for tools
+
+`farm plan --format structure` prints one line of JSON with the names a
+Farmfile declares, for tools that schedule goals:
+
+```json
+{"schema":3,"farmfile_hash":"sha256:…","variants":["debug","release"],"targets":[{"name":"linux-x86_64","hosts":[]},{"name":"windows-x86_64","hosts":["linux-x86_64"]}],"goals":[{"name":"build","requires_host":[],"effects":[]},{"name":"deploy","requires_host":["macos-*"],"effects":["deploy"]}],"effects":[{"name":"deploy","probe":true}],"unrecognised":0}
+```
+
+- Names only: other operations, dependencies, `help:` texts, commands,
+  probe commands, environment and skipped content stay out, so no free
+  text from the Farmfile leaves the machine that parsed it.
+- A goal's `effects` lists the effects it runs, itself or as
+  dependencies. The top-level `effects` lists each of them once, with
+  whether it has a `probe:`. A scheduler uses them to place goals that
+  change the outside world and to spot goals that share an effect.
+- `targets` is empty without a `[target]` section. A goal's
+  `requires_host` lists the patterns of every operation it runs, with its
+  dependencies; a host must match all of them. Host lists and
+  `requires_host` are reported, never evaluated, so the output does not
+  depend on the machine that produced it.
+- `schema` changes whenever the output for the same Farmfile can change;
+  `farmfile_hash` identifies the Farmfile bytes.
+- Untrusted input is bounded: Farmfiles over 256 KiB are refused before
+  they are read; goal and variant names must match `[A-Za-z0-9_-]{1,128}`,
+  targets and host patterns the platform grammar, at most 1024 of each.
+- `farm plan` only parses: it never runs `work:` or anything else from the
+  Farmfile, in any format.
+
+### Parser robustness
+
+The Farmfile parser is fuzzed with
+[cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer), feeding it
+arbitrary input and treating any panic, or any input taking longer than
+2 seconds, as a failure. Latest results (December 2026):
+
+| Measure | Result |
+| --- | --- |
+| Inputs parsed | 12.2 million in 10 minutes (~20,000/s) |
+| Code edges covered | 3,066 |
+| Corpus kept | 4,725 distinct inputs |
+| Panics / slow inputs | none |
+| Peak memory | 58 MB |
+
+What fuzzing found and what was fixed:
+
+- **Panic on non-ASCII text near a parse error** (found in the first run,
+  after ~190 inputs): the error message cut its context window through a
+  multi-byte character. Fixed by moving the window to character
+  boundaries, with a regression test.
+- **Quadratic time on many skipped sections or fields**: a 256 KiB
+  Farmfile took up to 16 s to parse. Fixed by computing line numbers in
+  a single pass; every worst case now parses in milliseconds.
+
+Large inputs are covered by a separate test: seven worst-case shapes at
+the 256 KiB limit (one long line, many operations, many unknown sections or
+fields, many variants, a deep `after:` chain, an unterminated continuation)
+must each parse in under 2 seconds. Fuzzing mostly explores smaller inputs.
+
+Fuzzing is evidence, not proof: it shows that a large, coverage-guided
+search found no crash, not that none exists. To run it yourself (nightly
+toolchain):
+
+```bash
+cargo +nightly fuzz run parse_plan fuzz/corpus/parse_plan -- \
+  -max_len=262144 -timeout=2 -max_total_time=600
+```
+
+On macOS, add `-s none` after `run` if the fuzzer hangs at start-up
+(AddressSanitizer incompatibility). The parser has no `unsafe` code, so
+the panic and time checks still apply.
 
 ### <a id="env-section"></a>`[env]` Section
 
@@ -246,9 +494,10 @@ GREETING=hello world
 ```
 
 Precedence: `[env]` values **override** the caller's shell environment, but the
-reserved `FARM_*` variables farm injects per run (e.g. `FARM_TARGET`,
-`FARM_VARIANT`) always win. `[env]` values do **not** affect cache keys — only
-env declared via an operation's `env:` line or `[cache] env_key` does.
+reserved `FARM_*` variables farm injects per run (e.g. `FARM_GOAL`,
+`FARM_VARIANT`) always win. `[env]` values are part of every operation's
+cache key: changing one re-runs cached operations. Other variables count only
+when declared via an operation's `env:` line or `[cache] env_key`.
 
 ## Local Development Flow
 
@@ -268,7 +517,7 @@ run, or set explicitly with `--build-id` / `FARM_BUILD_ID`:
 ```
 .farm/run/<build-id>/
 ├── log/
-│   └── <target>_<variant>.log   # streamed build log (combined, default)
+│   └── <goal>_<variant>_<target>.log   # streamed build log (combined, default)
 ├── manifest.json                # build metadata (git commit, timing, stages)
 └── work.json                    # used by `farm replay`
 ```
@@ -277,8 +526,16 @@ Output is **streamed into the log file line-by-line** as it arrives, so a build
 in progress can be followed live. The on-disk log is plain text (ANSI colors
 stripped); colors still show live on the console.
 
-Run history is bounded automatically: the last 5 runs per goal and variant are
-kept, anything older than 7 days is discarded, and the most recent *failure*
+farm's own lines in the file carry a tag that is new for every run,
+`[farm:1a2b3c4d] stage=build …`, and the file's first line names it. Step
+output is written unchanged; a step cannot know the tag, so its output never
+passes for farm's. `farm log` shows farm's lines as `[farm] …`, and puts a
+note before any step line that only looks like one. The tag is a reading
+aid, not a security boundary. It is only written to the log file;
+farm's console output is unchanged.
+
+Run history is bounded automatically: the last 5 runs per goal, variant and
+target are kept, anything older than 7 days is discarded, and the most recent *failure*
 always survives — the run you most likely want to read is the one plain
 keep-the-last-5 would throw away.
 
@@ -307,7 +564,7 @@ goal, status and time. `farm replay` accepts the same run forms.
 Diffs are normalized first: timestamps, durations, run directory names and
 progress-bar redraws are stripped, so what remains is what actually changed
 between two runs. `--raw` shows the log exactly as stored, and `--only-output`
-drops farm's own `[farm]` framing lines.
+drops farm's own lines (those with the run's tag).
 
 ### Replay a Build
 
@@ -335,7 +592,10 @@ farm ctx run list              # list runs in the workspace
 eval "$(farm ctx env)"         # export this context's FARM_* vars into your shell
 ```
 
-`farm ctx env [name]` supports `--format export|json|fish`. Run
+`farm ctx env [name]` prints `FARM_CTX`, `FARM_CTX_DIR`, `FARM_MNT_DIR` and
+`FARM_WORKSPACE` (the same workspace path operations get), and supports
+`--format export|json|fish`. An exported `FARM_WORKSPACE` pins farm to that
+workspace until it is unset. Run
 `farm ctx --help` (and `farm ctx branch --help`, `farm ctx run --help`) for the
 full surface.
 
@@ -348,14 +608,29 @@ farm reads these from the environment:
 | `FARM_FARMFILE` | Default Farmfile path (overridden by `-f`) |
 | `FARM_BUILD_ID` | Build ID for run isolation (default: goal name) |
 | `FARM_CTX` | Active context name |
-| `FARM_VARIANT` / `FARM_TARGET` | Default variant / target |
+| `FARM_VARIANT` / `FARM_GOAL` | Default variant / goal |
 | `FARM_STRICT` | `1`/`true`/`yes`: same as `--strict` (fail on unrecognised Farmfile content) |
+| `FARM_NO_EFFECTS` | `1`/`true`/`yes`: same as `--no-effects` (refuse every [effect](#effects)) |
 | `NO_COLOR` | Disable colored output (e.g. the `farm version` banner) |
 | `RUST_LOG` | Logging level (e.g. `farm=debug`, `farm::cache=debug`) |
 
-During a run, farm also **sets** these for each operation's command:
-`FARM_TARGET`, `FARM_VARIANT`, `FARM_WORKSPACE`, `FARM_DIR`, `FARM_LOG_DIR`
-(plus anything from the `[env]` section). Operations run
+During a run, farm also **sets** these for each operation's command
+(plus anything from the `[env]` section, which cannot override them):
+
+| Variable | Example |
+|----------|---------|
+| `FARM_GOAL` | `build` |
+| `FARM_VARIANT` | `release` |
+| `FARM_TARGET` | `linux-x86_64-musl` |
+| `FARM_TARGET_OS` / `FARM_TARGET_ARCH` / `FARM_TARGET_ABI` | `linux` / `x86_64` / `musl` (empty if none) |
+| `FARM_HOST` | `linux-x86_64` |
+| `FARM_HOST_OS` / `FARM_HOST_ARCH` | `linux` / `x86_64` |
+| `FARM_CROSS` | `1` for a cross build, `0` for native |
+| `FARM_WORKSPACE`, `FARM_DIR`, `FARM_LOG_DIR` | paths of the workspace, `.farm/` and the run's log directory |
+
+`FARM_TARGET` is the target platform, not the goal (that is `FARM_GOAL`).
+A Farmfile without a `[target]` section that still reads `FARM_TARGET` gets
+a warning, since it may have meant the goal. Operations run
 **non-interactively** — their stdin is `/dev/null`, so a process that prompts
 for input gets EOF and fails fast rather than hanging.
 
@@ -367,32 +642,37 @@ for input gets EOF and fails fast rather than hanging.
 |--------|-------------|
 | `-f, --farmfile` | Path to Farmfile (default: `Farmfile`) |
 | `--variant` | Variant to use for execution (default: `default`) |
-| `--target` | Target operation to reach |
+| `--goal` | Goal to reach (a goal; an operation label runs with a warning) |
+| `--goals-only` | Accept only goals from `[goal]`, never an operation directly (how build agents run farm) |
+| `--target` | Target platform to build (default: the host, or the `[target]` entry native to it) |
 | `--farm-dir` | Directory for runtime files (logs, cache) |
 | `--build-id` | Build ID for run isolation (default: goal name) |
 | `--silent` | Suppress real-time task output |
 | `--log-output` | `file` (default), `file-split`, `stdout`, or `none` |
 | `--split-streams` | Keep stdout/stderr separate (may reorder output) |
-| `-1, --only` | Run only the target, skip dependencies |
+| `-1, --only` | Run only the goal, skip dependencies |
 | `-n, --no-cache` | Bypass cache, always re-execute |
 | `--verbose` | Enable debug-level logging |
 | `--strict` | Fail on unrecognised Farmfile content instead of warning (see [Compatibility](#farmfile-compatibility)) |
+| `--no-effects` | Refuse every [effect](#effects) in the run (env: `FARM_NO_EFFECTS`) |
 | `-V, --version` | Print version (rustc-style) |
-| `--only, -1` | Run only the target, skip dependencies |
+| `--only, -1` | Run only the goal, skip dependencies |
 | `--no-cache, -n` | Bypass cache, always re-execute |
 
 ## Subcommands
 
 | Command | Description |
 |---------|-------------|
-| `farm run <target>` | Run a target and its dependencies |
+| `farm run <goal>` | Run a goal and its dependencies |
 | `farm plan` | Display the execution plan |
 | `farm plan --format dot` | Output plan in DOT graph format |
+| `farm plan --format structure` | Names only, as JSON, for tools (see below) |
+| `farm targets` | List the Farmfile's targets and which of them this host can build |
 | `farm ctx` | Manage contexts (build-state isolation) — see [Contexts](#contexts) |
 | `farm log [goal]` | Show, list or diff the logs of previous runs |
 | `farm replay <goal\|build-id>` | Re-run a build from a preserved run directory |
-| `farm cache list` | List cached targets |
-| `farm cache get <key>` | Show a cache entry by key prefix |
+| `farm cache [list]` | List cached operations (`farm cache` alone lists too) |
+| `farm cache show <key>` | Show a cache entry by key prefix |
 | `farm cache stats` | Show cache statistics |
 | `farm cache clear` | Clear all cache entries |
 | `farm cache remove <id>` | Remove entries by operation name or key prefix |
@@ -416,7 +696,7 @@ echo 'farm completions fish | source'  >> ~/.config/fish/config.fish
 PowerShell: add `farm completions powershell | Out-String | Invoke-Expression`
 to `$PROFILE`.
 
-## Target Cache System
+## Operation Cache System
 
 Farm includes an cache system that **skips re-execution of stages when inputs haven't changed**. This  speeds up builds by avoiding redundant work.
 
@@ -446,9 +726,16 @@ Many build tools (like `make`) use file modification timestamps to detect change
 
 ### What Makes a Stage Cacheable
 
-A stage is cacheable **only if it declares both `input:` and `output:`**.
-`input:` tells Farm which files affect the result; `output:` is what Farm
-re-hashes to confirm a cache hit is still valid.
+A stage is skipped only if it declares `input:`. `input:` tells Farm which
+files affect the result; `output:`, when declared, is what Farm re-hashes to
+confirm a cache hit is still valid.
+
+| Declared | `farm plan` | Behaviour |
+|---|---|---|
+| `input:` + `output:` | `io` | Cached: skipped while the inputs are unchanged and the outputs are still there, unchanged. |
+| `input:` only | `i-` | Runs when the inputs change: skipped while the inputs are unchanged since its last successful run. For checks, tests, setup steps. |
+| `output:` only | `-o` | Always runs. |
+| neither | | Always runs. |
 
 ```toml
 [operation.build]
@@ -459,13 +746,16 @@ work: cargo build --release
 
 **Without `input:`, the stage is uncacheable and always executes** — Farm can't
 know what your command depends on unless you declare it. **Without `output:`,
-caching is also disabled**, because Farm has nothing to verify against (it can't
-tell whether a previous result is still on disk).
+only the inputs are checked**: Farm records each successful run and skips the
+stage until its inputs (or its command, `env:` or variant) change. A failed run
+records nothing, so the next run tries again. Use `--no-cache` to run it anyway,
+or leave out `input:` for a stage that must run every time.
 
 ### The `output` Declaration
 
 The `output:` field declares the files a stage produces. It is used to:
-- **Gate caching** — a stage is only cacheable when `output:` is present.
+- **Gate output caching** — without `output:`, a stage is skipped only on
+  unchanged inputs; nothing on disk is restored or checked.
 - **Validate hits** — on a key match, Farm re-hashes the `output:` files and
   compares them to the hash stored at write time (see [Output Validation](#output-validation)).
 - **Document** the data flow between stages.
@@ -477,10 +767,12 @@ output: target/release/myapp
 work: cargo build --release
 ```
 
-**Note:** `output:` is **not** part of the cache *key* — the key is
-`SHA256(input + command + env + variant)`. But the output **hash** is stored
-with the entry and checked on every lookup, so a deleted/changed artifact
-correctly forces a rebuild.
+**Note:** the key is `SHA256(input contents + operation + env + variant)`,
+where *operation* is the exact argument list of every step plus the
+operation's declarations (`input:`, `output:`, `after:`) and the `[env]`
+values. The output files' **hash** is not part of the key; it is stored with
+the entry and checked on every lookup, so a deleted/changed artifact correctly
+forces a rebuild.
 
 ### ⚠️ WARNING: Incomplete Input Declarations Cause False Cache Hits
 
@@ -550,15 +842,18 @@ Here, Farm determines "should we run `cargo build` at all?" based on content has
 **Farm's job:** Skip entire stages when nothing changed.  
 **Ninja/Make's job:** Within a stage, do minimal incremental work.
 
-### Target Key Computation
+### Operation Key Computation
 
-A **target key** uniquely identifies a build configuration. It is computed as:
+A **operation key** uniquely identifies a build configuration. It is computed as:
 
 ```
-target_key = SHA256(inputs_hash + command_hash + env_hash + variant_hash)
+operation_key = SHA256(inputs_hash + command_hash + env_hash + variant_hash + platform_hash)
 ```
 
 The `variant_hash` ensures different `--variant` builds never share a key.
+The `platform_hash` covers the target platform and the host: another target
+is another output, and since tools are host binaries, an output built on one
+host is never reused for a build on another.
 
 #### 1. `inputs_hash` — Hash of Input File Contents
 
@@ -614,12 +909,13 @@ Environment variables are sorted by name before hashing for determinism.
 │    YES                                                                   │
 │     │                                                                    │
 │     ▼                                                                    │
-│  Compute target_key = SHA256(inputs + command + env)                     │
+│  Compute operation_key = SHA256(inputs + operation + env + variant)         │
 │     │                                                                    │
 │     ▼                                                                    │
-│  Lookup key in .farm/cache/goal-cache.json                               │
+│  Lookup key in .farm/cache/<ctx>/index.json                              │
 │     │                                                                    │
-│     ├── HIT  ────────────────────────────────────► SKIP (⚡ cached)       │
+│     ├── HIT, `output` declared and unchanged ────► SKIP (⚡ cached)       │
+│     ├── HIT, no `output` declared ───────────────► SKIP (⏭️ unchanged)    │
 │     │                                                                    │
 │     └── MISS ────────────────────────────────────► EXECUTE               │
 │                                                         │                │
@@ -762,21 +1058,21 @@ Making `after:` automatically imply "include all outputs" would be incorrect in 
 
 | Item | Details |
 |------|---------|
-| Location | `.farm/cache/goal-cache.json` |
-| Format | JSON map of `target_key → CacheEntry` |
-| CacheEntry | `{ target_key, content_hash, stage_name, stage_variant, parcel_ref, vcs, created_at }` |
-| Scope | Per-workspace (not shared between machines) |
+| Location | `.farm/cache/<ctx>/index.json`, one index per context (branch) |
+| Format | `{ version: 2, entries }`, a JSON map of `operation_key → CacheEntry`. An index of another version is ignored (the cache starts empty) |
+| CacheEntry | `{ operation_key, content_hash, stage_name, stage_variant, parcel_ref, vcs, created_at }` |
+| Scope | Per workspace and context: a branch never uses entries another branch wrote (not shared between machines) |
 
 ### Cache Commands
 
 ```bash
-farm cache list              # List all cached targets
+farm cache list              # List all cached operations
 farm cache stats             # Show cache statistics  
 farm cache clear             # Clear all entries
 farm cache clear -y          # Clear without confirmation
 farm cache remove <id>       # Remove by stage name or key prefix
 farm cache remove build      # Remove cache entry for 'build' stage
-farm cache remove 34f8       # Remove by partial target key match
+farm cache remove 34f8       # Remove by partial operation key match
 ```
 
 ### Debugging Cache Issues
@@ -789,9 +1085,9 @@ RUST_LOG=farm::cache=debug farm run build
 
 Example output:
 ```
-[build] Computing target key for 2 input patterns
+[build] Computing operation key for 2 input patterns
 [build] Hashed 19 files, 33549 total bytes in 2.2ms (parallel)
-[build] Computed target key: 34f874672a303c72
+[build] Computed operation key: 34f874672a303c72
 ⚡ Cache hit for stage: build (key: 34f874672a30)
 ```
 
@@ -814,9 +1110,8 @@ Configure cache behavior at the Farmfile level with a `[cache]` section:
 max_size: 10GB
 
 # Environment variables that always influence cache key
-# (cross-platform builds need different cache entries)
+# (the target platform and the host are always in the key already)
 env_key:
-    FARM_PLATFORM      # e.g., "linux-x86_64", "darwin-arm64"
     RUST_TARGET        # e.g., "x86_64-unknown-linux-musl"
     CC                 # Compiler matters for native builds
 
@@ -833,7 +1128,9 @@ ttl: 30d
 
 #### Platform-Specific Cache Keys
 
-When building for multiple platforms, cache keys must differ to avoid serving the wrong artifacts:
+When building for multiple platforms, cache keys must differ to avoid serving the wrong artifacts.
+The target platform and the host are always part of the key (see [Targets and hosts](#targets));
+these add anything else that matters, such as the toolchain:
 
 - **`env_key`**: Named env vars that must match for cache hit
 - **`env_command`**: Commands whose output is hashed into cache key
@@ -862,8 +1159,8 @@ the declared `output:` files** and compares them to the content hash recorded
 when the entry was written:
 
 ```
-On cache lookup (only when both `input:` and `output:` are declared):
-1. Compute target_key = SHA256(inputs + command + env + variant)
+On cache lookup (when both `input:` and `output:` are declared):
+1. Compute operation_key = SHA256(inputs + command + env + variant)
 2. Find the cache entry for that key
 3. Re-hash the current `output:` files:
      • hash == stored content_hash       → cache HIT  (skip execution)
@@ -878,11 +1175,11 @@ So a deleted or altered output simply turns into a rebuild — there is no
 
 **Question:** Can hash collisions cause wrong cached outputs to be served?
 
-**Answer:** Astronomically unlikely. Farm uses SHA-256 for target key computation.
+**Answer:** Astronomically unlikely. Farm uses SHA-256 for operation key computation.
 
-**Target key composition:**
+**Operation key composition:**
 ```
-target_key = SHA256(inputs_hash || command_hash || env_hash || variant_hash)
+operation_key = SHA256(inputs_hash || command_hash || env_hash || variant_hash)
 ```
 
 **Collision probability:**
@@ -1027,7 +1324,7 @@ RUST_LOG=farm::cache=debug farm run build
 
 Check the output:
 - **"Hashing N input files"** — Are all expected files included?
-- **"Computed target key: XXX"** — Does it change when you expect it to?
+- **"Computed operation key: XXX"** — Does it change when you expect it to?
 
 #### Quick Reference: Common Project Types
 

@@ -5,10 +5,12 @@ use std::io::{BufRead, BufReader};
 use std::borrow::Cow;
 use std::thread;
 use std::sync::mpsc;
+use std::time::Duration;
 use crate::vendor::log::debug;
 
 use anyhow::Result;
 
+use crate::build_logger::OutputSource;
 use crate::task::Context;
 
 /// Stream a child's output line by line, tolerant of non-UTF-8 bytes.
@@ -28,12 +30,70 @@ use crate::task::Context;
 ///
 /// Newline handling matches `lines()`: a trailing `\n` (and a `\r`
 /// directly before it) is stripped; a final unterminated line is kept.
-fn stream_lines(mut reader: impl BufRead, stream: &str, mut emit: impl FnMut(String)) {
+/// Longest line farm buffers. A longer line is passed on in pieces of this
+/// size, so a task that never prints a newline cannot exhaust memory.
+const MAX_LINE_BYTES: usize = 64 * 1024;
+
+/// Output of [`stream_lines`]: a task's line and its stream, or a notice
+/// from farm.
+enum Out {
+  Task(OutputSource, String),
+  Notice(String),
+}
+
+impl Out {
+  fn text(&self) -> &str {
+    match self {
+      Out::Task(_, s) | Out::Notice(s) => s,
+    }
+  }
+
+  /// Write to the build log: task lines with their stream, notices as
+  /// farm's own.
+  fn log_to(&self, log: &crate::build_logger::LogStream) {
+    match self {
+      Out::Task(source, line) => log.task_line(*source, line),
+      Out::Notice(line) => log.farm_line(line),
+    }
+  }
+}
+
+/// `read_until(b'\n')` that stops after `max` bytes. Returns the bytes read
+/// (0 at EOF).
+fn read_line_capped(reader: &mut impl BufRead, buf: &mut Vec<u8>, max: usize) -> std::io::Result<usize> {
+  let mut total = 0;
+  loop {
+    let available = match reader.fill_buf() {
+      Ok(b) => b,
+      Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+      Err(e) => return Err(e),
+    };
+    if available.is_empty() {
+      return Ok(total);
+    }
+    let room = max - buf.len();
+    let window = &available[..available.len().min(room)];
+    let (used, done) = match window.iter().position(|&b| b == b'\n') {
+      Some(i) => (i + 1, true),
+      None => (window.len(), buf.len() + window.len() >= max),
+    };
+    buf.extend_from_slice(&available[..used]);
+    reader.consume(used);
+    total += used;
+    if done {
+      return Ok(total);
+    }
+  }
+}
+
+fn stream_lines(mut reader: impl BufRead, source: OutputSource, mut emit: impl FnMut(Out)) {
+  let stream = source.name();
   let mut buf = Vec::new();
   let mut warned_lossy = false;
+  let mut warned_long = false;
   loop {
     buf.clear();
-    match reader.read_until(b'\n', &mut buf) {
+    match read_line_capped(&mut reader, &mut buf, MAX_LINE_BYTES) {
       Ok(0) => break, // EOF
       Ok(_) => {
         if buf.last() == Some(&b'\n') {
@@ -41,28 +101,60 @@ fn stream_lines(mut reader: impl BufRead, stream: &str, mut emit: impl FnMut(Str
           if buf.last() == Some(&b'\r') {
             buf.pop();
           }
+        } else if buf.len() >= MAX_LINE_BYTES && !warned_long {
+          warned_long = true;
+          emit(Out::Notice(format!(
+            "[farm] warning: line on {stream} longer than {} KiB; split into pieces",
+            MAX_LINE_BYTES / 1024
+          )));
         }
         match String::from_utf8_lossy(&buf) {
-          Cow::Borrowed(s) => emit(s.to_owned()),
+          Cow::Borrowed(s) => emit(Out::Task(source, s.to_owned())),
           Cow::Owned(s) => {
             if !warned_lossy {
               warned_lossy = true;
-              emit(format!(
+              emit(Out::Notice(format!(
                 "[farm] warning: non-UTF-8 bytes on {stream}; decoded lossily (output preserved, not truncated)"
-              ));
+              )));
             }
-            emit(s);
+            emit(Out::Task(source, s));
           }
         }
       }
       Err(e) => {
-        emit(format!(
+        emit(Out::Notice(format!(
           "[farm] warning: read error on {stream}: {e}; output may be incomplete"
-        ));
+        )));
         break;
       }
     }
   }
+}
+
+/// Write one line to farm's stdout. A closed stdout (the reader of a pipe
+/// went away, EPIPE) must not abort the build, so errors are ignored.
+fn out_line(line: &str) {
+  crate::outln!("{}", line);
+}
+
+/// [`out_line`] for stderr.
+fn err_line(line: &str) {
+  crate::errln!("{}", line);
+}
+
+/// Join the output threads, but give up after `limit`. Leftovers in the
+/// operation's process group are already killed; only a process that left
+/// the group (a daemon) can keep the pipe open, and farm must not wait for
+/// it forever. Returns `false` when it gave up.
+fn join_within(handles: Vec<thread::JoinHandle<()>>, limit: Duration) -> bool {
+  let (tx, rx) = mpsc::channel();
+  thread::spawn(move || {
+    for handle in handles {
+      let _ = handle.join();
+    }
+    let _ = tx.send(());
+  });
+  rx.recv_timeout(limit).is_ok()
 }
 
 #[derive(Debug, Clone)]
@@ -91,13 +183,13 @@ impl<'i> WrappedCommand<'i> {
     if let Some((bin, args)) = self.parts.split_first() {
       // Interactive (PTY) execution: the developer is at a real terminal and
       // may need to answer a prompt. Diverges entirely from the piped path
-      // below — the child gets a real tty, not /dev/null on stdin. See ADR-081.
+      // below — the child gets a real tty, not /dev/null on stdin.
       if ctx.opt_interactive {
         return self.run_interactive(bin, args, ctx);
       }
 
       // Check if we're running interactively (connected to a terminal)
-      let is_terminal = atty::is(atty::Stream::Stdout);
+      let is_terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
       
       let mut cmd = Command::new(bin);
       cmd.args(args)
@@ -113,6 +205,10 @@ impl<'i> WrappedCommand<'i> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
       
+      // Own process group: farm forwards signals to it and kills leftovers
+      // when the operation ends (see `lifecycle`).
+      crate::lifecycle::configure(&mut cmd);
+
       // If running in a terminal, tell child processes to enable color output
       if is_terminal {
         cmd.env("FORCE_COLOR", "1")        // Generic
@@ -127,10 +223,10 @@ impl<'i> WrappedCommand<'i> {
         Err(e) => {
           let msg = format!("failed to start command {:?}: {}", self.parts, e);
           if !ctx.silent {
-            eprintln!("❌ {}", msg);
+            crate::errln!("❌ {}", msg);
           }
           if let Some(ref l) = ctx.log {
-            l.stderr_line(&format!("[farm] {}", msg));
+            l.farm_line(&format!("[farm] {}", msg));
           }
           return Ok(CommandResult {
             success: false,
@@ -142,6 +238,7 @@ impl<'i> WrappedCommand<'i> {
       };
 
       debug!(ppid = std::process::id(), pid = ?child.id(), cmd = ?self.parts, "spawn");
+      let _group = crate::lifecycle::OpGroup::register(child.id());
 
       // Optional sink that streams each output line into the build log file
       // as it arrives (line-by-line, flushed). Cloned into the reader threads.
@@ -157,15 +254,15 @@ impl<'i> WrappedCommand<'i> {
           let log = log.clone();
           let handle = thread::spawn(move || {
             let reader = BufReader::new(stdout_handle);
-            stream_lines(reader, "stdout", |line| {
+            stream_lines(reader, OutputSource::Stdout, |out| {
               // Print to the console first so the live stdout stream (which
               // a parent process may capture) is never delayed by the
               // per-line log flush below.
               if !silent {
-                println!("{}", line);
+                out_line(out.text());
               }
               if let Some(ref l) = log {
-                l.stdout_line(&line);
+                out.log_to(l);
               }
             });
           });
@@ -177,31 +274,30 @@ impl<'i> WrappedCommand<'i> {
           let log = log.clone();
           let handle = thread::spawn(move || {
             let reader = BufReader::new(stderr_handle);
-            stream_lines(reader, "stderr", |line| {
+            stream_lines(reader, OutputSource::Stderr, |out| {
               if !silent {
-                eprintln!("{}", line);
+                err_line(out.text());
               }
               if let Some(ref l) = log {
-                l.stderr_line(&line);
+                out.log_to(l);
               }
             });
           });
           handles.push(handle);
         }
 
-        for handle in handles {
-          let _ = handle.join();
-        }
       } else {
         // Merge mode (default): use a channel to serialize output in arrival order.
-        let (tx, rx) = mpsc::channel::<String>();
+        // Bounded: a slow console or log applies back-pressure to the task's
+        // pipes instead of buffering without limit.
+        let (tx, rx) = mpsc::sync_channel::<Out>(1024);
 
         if let Some(stdout_handle) = child.stdout.take() {
           let tx_stdout = tx.clone();
           let handle = thread::spawn(move || {
             let reader = BufReader::new(stdout_handle);
-            stream_lines(reader, "stdout", |line| {
-              let _ = tx_stdout.send(line);
+            stream_lines(reader, OutputSource::Stdout, |out| {
+              let _ = tx_stdout.send(out);
             });
           });
           handles.push(handle);
@@ -211,8 +307,8 @@ impl<'i> WrappedCommand<'i> {
           let tx_stderr = tx;
           let handle = thread::spawn(move || {
             let reader = BufReader::new(stderr_handle);
-            stream_lines(reader, "stderr", |line| {
-              let _ = tx_stderr.send(line);
+            stream_lines(reader, OutputSource::Stderr, |out| {
+              let _ = tx_stderr.send(out);
             });
           });
           handles.push(handle);
@@ -223,25 +319,35 @@ impl<'i> WrappedCommand<'i> {
         let silent = ctx.silent;
         let log_recv = log.clone();
         let receiver_handle = thread::spawn(move || {
-          for line in rx {
+          for out in rx {
             if !silent {
-              println!("{}", line);
+              out_line(out.text());
             }
             if let Some(ref l) = log_recv {
-              l.stdout_line(&line);
+              out.log_to(l);
             }
           }
         });
 
-        // Wait for reader threads to complete (this closes the channel)
-        for handle in handles {
-          let _ = handle.join();
-        }
-        // Then wait for receiver to finish
-        let _ = receiver_handle.join();
+        // Readers first (they close the channel), then the receiver; joined
+        // after the operation exits, below.
+        handles.push(receiver_handle);
       }
 
-      let status = match child.wait() {
+      // Wait for the operation, kill what it left in its group, reap it.
+      // Then collect the rest of its output.
+      let waited = crate::lifecycle::wait_op(&mut child);
+      if !join_within(handles, crate::lifecycle::DRAIN_GRACE) {
+        let msg = "[farm] warning: a process started by this operation still holds its output open; continuing without it";
+        if !ctx.silent {
+          err_line(msg);
+        }
+        if let Some(ref l) = ctx.log {
+          l.farm_line(msg);
+        }
+      }
+
+      let status = match waited {
         Ok(status) => status,
         Err(e) => {
           return Ok(CommandResult {
@@ -282,7 +388,7 @@ impl<'i> WrappedCommand<'i> {
   /// copy into the build log. A PTY exposes a single stream, so stdout/stderr
   /// are merged here (the CLI rejects `--split-streams` + interactive). Only
   /// reached when `ctx.opt_interactive` is true — i.e. a real controlling TTY
-  /// with no `--non-interactive`. See ADR-081.
+  /// with no `--non-interactive`.
   fn run_interactive(&self, bin: &str, args: &[&str], ctx: &Context) -> Result<CommandResult> {
     use portable_pty::{native_pty_system, CommandBuilder, PtySize};
     use std::io::{Read, Write};
@@ -314,10 +420,10 @@ impl<'i> WrappedCommand<'i> {
       Err(e) => {
         let msg = format!("failed to start command {:?}: {}", self.parts, e);
         if !ctx.silent {
-          eprintln!("❌ {}", msg);
+          crate::errln!("❌ {}", msg);
         }
         if let Some(ref l) = ctx.log {
-          l.stderr_line(&format!("[farm] {}", msg));
+          l.farm_line(&format!("[farm] {}", msg));
         }
         return Ok(CommandResult { success: false, exit_code: None, stdout: String::new(), stderr: msg });
       }
@@ -327,7 +433,14 @@ impl<'i> WrappedCommand<'i> {
     // thread needs for `wait()`.
     let killer = child.clone_killer();
     let child_pid = child.process_id();
-    // Drop our slave handle so the master reads EOF once the child (now the
+    // portable-pty makes the child a session (and process group) leader.
+    // Register it for signal forwarding, and kill its leftovers once it
+    // exits so they cannot hold the PTY open and stall the relay.
+    let _group = child_pid.map(crate::lifecycle::OpGroup::register);
+    if let Some(pid) = child_pid {
+      crate::lifecycle::kill_leftovers_on_exit(pid);
+    }
+// Drop our slave handle so the master reads EOF once the child (now the
     // only slave holder) exits.
     drop(pair.slave);
 
@@ -344,9 +457,9 @@ impl<'i> WrappedCommand<'i> {
 
     // Defensive safety net: restore the terminal if farm itself is signalled
     // (e.g. SIGTERM/SIGHUP from another shell, or SIGINT in the rare case raw
-    // mode failed to engage). Installed once for the process. See ADR-081.
-    #[cfg(unix)]
-    install_terminal_restore_handler();
+    // mode failed to engage). Installed once for the process.
+    // `lifecycle` also forwards the signal to the task's process group.
+    crate::lifecycle::install();
 
     // Put our own terminal into raw mode so keystrokes pass to the child
     // char-by-char. Scoped to the relay only — restored on every exit path by
@@ -388,7 +501,19 @@ impl<'i> WrappedCommand<'i> {
               let mut line: Vec<u8> = pending.drain(..=pos).collect();
               line.pop(); // drop '\n'
               if line.last() == Some(&b'\r') { line.pop(); }
-              l.stdout_line(&String::from_utf8_lossy(&line));
+              l.task_line(OutputSource::Tty, &String::from_utf8_lossy(&line));
+            }
+            // Bound the partial line. Progress bars redraw with `\r` and no
+            // newline: keep only the text after the last `\r` (what the
+            // terminal shows), and pass on anything still too long.
+            if pending.len() > MAX_LINE_BYTES {
+              if let Some(pos) = pending.iter().rposition(|&b| b == b'\r') {
+                pending.drain(..=pos);
+              }
+              if pending.len() > MAX_LINE_BYTES {
+                l.task_line(OutputSource::Tty, &String::from_utf8_lossy(&pending));
+                pending.clear();
+              }
             }
           }
         }
@@ -400,7 +525,7 @@ impl<'i> WrappedCommand<'i> {
     if let Some(ref l) = log {
       if !pending.is_empty() {
         if pending.last() == Some(&b'\r') { pending.pop(); }
-        l.stdout_line(&String::from_utf8_lossy(&pending));
+        l.task_line(OutputSource::Tty, &String::from_utf8_lossy(&pending));
       }
     }
 
@@ -410,7 +535,7 @@ impl<'i> WrappedCommand<'i> {
 
     // Tear down the stdin forwarder now the child is gone. On Unix the poll
     // loop observes `stop` within its timeout and joins cleanly; on Windows a
-    // blocking console read can't be interrupted, so we detach it (ADR-081).
+    // blocking console read can't be interrupted, so we detach it.
     stop.store(true, Ordering::SeqCst);
     #[cfg(unix)]
     let _ = stdin_handle.join();
@@ -480,7 +605,7 @@ fn force_kill(killer: &mut Box<dyn portable_pty::ChildKiller + Send + Sync>, pid
 }
 
 /// Feed a chunk of the developer's keystrokes to the child, applying the
-/// double-Ctrl-C policy (ADR-081): the first `^C` is forwarded (the task gets
+/// double-Ctrl-C policy: the first `^C` is forwarded (the task gets
 /// SIGINT); a second *consecutive* `^C` while the task is still running
 /// force-kills it. Any non-`^C` byte resets the "armed" state, so only back-to-
 /// back `^C` escalates. Returns `false` when the forwarder should stop (write
@@ -540,9 +665,16 @@ fn spawn_stdin_forwarder(
   use std::sync::atomic::AtomicBool;
 
   // SIGWINCH sets a flag; the loop resizes the PTY so the child's TIOCGWINSZ
-  // stays correct (TUIs redraw on resize).
-  let winch = Arc::new(AtomicBool::new(false));
-  let _ = signal_hook::flag::register(signal_hook::consts::SIGWINCH, winch.clone());
+  // stays correct (TUIs redraw on resize). Registered once per process and
+  // shared by every interactive operation.
+  static WINCH: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+  let winch = WINCH
+    .get_or_init(|| {
+      let flag = Arc::new(AtomicBool::new(false));
+      let _ = signal_hook::flag::register(signal_hook::consts::SIGWINCH, flag.clone());
+      flag
+    })
+    .clone();
 
   thread::spawn(move || {
     let fd = std::io::stdin().as_raw_fd();
@@ -589,7 +721,7 @@ fn spawn_stdin_forwarder(
 /// Windows stdin forwarder: a blocking console read that cannot be interrupted
 /// from another thread, so it is effectively detached — it ends when the child
 /// exits and the next keystroke fails to write to the closed master. ConPTY
-/// parity and clean teardown are validated separately (ADR-081).
+/// parity and clean teardown are not covered by the PTY tests.
 #[cfg(not(unix))]
 fn spawn_stdin_forwarder(
   mut writer: Box<dyn std::io::Write + Send>,
@@ -617,29 +749,6 @@ fn spawn_stdin_forwarder(
   })
 }
 
-/// Restore the terminal if farm itself is signalled while a PTY relay holds it
-/// in raw mode — SIGTERM/SIGHUP from another shell, or SIGINT in the rare case
-/// raw mode failed to engage (otherwise `^C` never reaches farm as a signal).
-/// Installed once for the process. signal-hook delivers on a dedicated thread
-/// in normal context, so touching crossterm and exiting here is safe.
-#[cfg(unix)]
-fn install_terminal_restore_handler() {
-  use std::sync::Once;
-  static ONCE: Once = Once::new();
-  ONCE.call_once(|| {
-    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-    if let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGINT, SIGTERM, SIGHUP]) {
-      thread::spawn(move || {
-        if let Some(sig) = signals.forever().next() {
-          let _ = crossterm::terminal::disable_raw_mode();
-          // Conventional shell exit code for death by signal.
-          std::process::exit(128 + sig);
-        }
-      });
-    }
-  });
-}
-
 impl<'i> std::fmt::Debug for WrappedCommand<'i> {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
       write!(f, "WrappedCommand: {:?}", self.parts)
@@ -653,7 +762,8 @@ mod tests {
 
   fn collect(data: &[u8], stream: &str) -> Vec<String> {
     let mut out = Vec::new();
-    stream_lines(Cursor::new(data.to_vec()), stream, |l| out.push(l));
+    let source = if stream == "stderr" { OutputSource::Stderr } else { OutputSource::Stdout };
+    stream_lines(Cursor::new(data.to_vec()), source, |l| out.push(l.text().to_string()));
     out
   }
 
@@ -684,6 +794,20 @@ mod tests {
     // Both corrupted lines are still present despite the single warning.
     assert!(out.iter().any(|l| l == "\u{fffd}one"), "{out:?}");
     assert!(out.iter().any(|l| l == "\u{fffd}two"), "{out:?}");
+  }
+
+  #[test]
+  fn overlong_line_is_split_with_one_notice() {
+    let mut data = vec![b'x'; MAX_LINE_BYTES * 2 + 10];
+    data.push(b'\n');
+    let mut tasks = Vec::new();
+    let mut notices = 0;
+    stream_lines(Cursor::new(data), OutputSource::Stdout, |o| match o {
+      Out::Task(_, s) => tasks.push(s.len()),
+      Out::Notice(_) => notices += 1,
+    });
+    assert_eq!(tasks, vec![MAX_LINE_BYTES, MAX_LINE_BYTES, 10]);
+    assert_eq!(notices, 1);
   }
 
   #[test]

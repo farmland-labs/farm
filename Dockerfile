@@ -24,21 +24,18 @@
 # ---- Build stage ---------------------------------------------------------
 # Pin the Rust toolchain by minor version. Bump when you bump the
 # `edition` / MSRV in Cargo.toml.
-FROM rust:1.91.1-alpine AS builder
+FROM rust:1.97.1-alpine AS builder
 
 # TARGETARCH is supplied automatically by `docker buildx`. Under plain
 # `docker build` or `podman build` pass `--build-arg TARGETARCH=amd64|arm64`.
 # Defaults to amd64 when unset so a bare `docker build` still works.
 ARG TARGETARCH=amd64
 
-# musl-dev is the musl libc headers; pkgconfig + openssl-dev are
-# needed transitively by reqwest's TLS path. git is needed because
-# cargo resolves git deps at fetch time.
+# musl-dev is the musl libc headers (blake3 compiles C/assembly). farm
+# has no TLS or OpenSSL dependency. git is needed because cargo resolves
+# git deps at fetch time.
 RUN apk add --no-cache \
     musl-dev \
-    pkgconfig \
-    openssl-dev \
-    openssl-libs-static \
     git \
     bash
 

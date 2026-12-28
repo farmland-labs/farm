@@ -18,6 +18,9 @@ static STRICT: AtomicBool = AtomicBool::new(false);
 /// Warnings are printed only once even if a command parses the Farmfile twice.
 static REPORTED: AtomicBool = AtomicBool::new(false);
 
+/// The renamed-variable hint is printed only once, too.
+static GOAL_RENAME_REPORTED: AtomicBool = AtomicBool::new(false);
+
 pub(crate) fn set_strict(strict: bool) {
     STRICT.store(strict, Ordering::Relaxed);
 }
@@ -26,6 +29,19 @@ pub(crate) fn set_strict(strict: bool) {
 pub(crate) fn parse_farmfile(path: &Path, content: &str) -> Result<ParsedPlan, String> {
     let plan = farm::vendor::parse::parse_plan(content)
         .map_err(|e| format!("❌ Failed to parse config file {}:\n{}", path.display(), e))?;
+
+    // With a `[target]` section, FARM_TARGET is clearly meant as the
+    // platform. Without one, it may be an old Farmfile reading the goal.
+    if plan.targets.is_none()
+        && mentions_farm_target(content)
+        && !GOAL_RENAME_REPORTED.swap(true, Ordering::Relaxed)
+    {
+        eprintln!(
+            "{}: {} uses FARM_TARGET, which is the target platform (here the host, as there is no [target] section); the goal is FARM_GOAL",
+            warning_prefix(),
+            path.display()
+        );
+    }
 
     if plan.warnings.is_empty() {
         return Ok(plan);
@@ -47,13 +63,9 @@ pub(crate) fn parse_farmfile(path: &Path, content: &str) -> Result<ParsedPlan, S
     }
 
     if !REPORTED.swap(true, Ordering::Relaxed) {
-        let prefix = if std::io::IsTerminal::is_terminal(&std::io::stderr()) && std::env::var_os("NO_COLOR").is_none() {
-            "\x1b[33mwarning\x1b[0m"
-        } else {
-            "warning"
-        };
         eprintln!(
-            "{prefix}: {} has {} unrecognised part(s), ignored (use --strict to fail):",
+            "{}: {} has {} unrecognised part(s), ignored (use --strict to fail):",
+            warning_prefix(),
             path.display(),
             lines.len()
         );
@@ -63,4 +75,36 @@ pub(crate) fn parse_farmfile(path: &Path, content: &str) -> Result<ParsedPlan, S
     }
 
     Ok(plan)
+}
+
+/// `warning`, in yellow on a colour terminal.
+fn warning_prefix() -> &'static str {
+    if std::io::IsTerminal::is_terminal(&std::io::stderr()) && std::env::var_os("NO_COLOR").is_none() {
+        "\x1b[33mwarning\x1b[0m"
+    } else {
+        "warning"
+    }
+}
+
+/// Whether the Farmfile refers to `FARM_TARGET` (as `$FARM_TARGET`,
+/// `${FARM_TARGET}`, `%FARM_TARGET%` or by name), which used to hold the goal.
+fn mentions_farm_target(content: &str) -> bool {
+    content.match_indices("FARM_TARGET").any(|(i, _)| {
+        let after = content[i + "FARM_TARGET".len()..].chars().next();
+        !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn farm_target_mentions() {
+        assert!(mentions_farm_target("work: echo $FARM_TARGET"));
+        assert!(mentions_farm_target("work: echo ${FARM_TARGET}/x"));
+        assert!(mentions_farm_target("work: echo %FARM_TARGET%"));
+        assert!(!mentions_farm_target("work: echo $FARM_GOAL"));
+        assert!(!mentions_farm_target("work: echo $FARM_TARGET_DIR"));
+    }
 }

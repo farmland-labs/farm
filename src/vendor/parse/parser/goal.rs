@@ -20,7 +20,8 @@ use std::collections::HashMap;
 
 /// `goal_section` parses a complete goal mapping section.
 /// 
-/// Goals map user-friendly names to internal operation labels.
+/// Goals map user-friendly names to internal operation labels. A bare
+/// name exports the operation of the same name (`build` is `build: build`).
 /// 
 /// # Examples
 /// ```text
@@ -28,6 +29,7 @@ use std::collections::HashMap;
 /// build: build_website
 /// test: run_all_tests
 /// deploy: deploy_production
+/// lint
 /// ```
 ///
 /// Unrecognised lines are skipped and returned as [`Skipped`]; an empty
@@ -67,7 +69,7 @@ pub(crate) fn goal_section(input: &str) -> IResult<&str, (HashMap<String, String
             continue;
         }
 
-        // Try to parse a goal line: `goal_name: operation_label`
+        // Try to parse a goal line: `goal_name: operation_label` or `name`
         let goal_line_result: IResult<&str, (&str, &str)> = goal_line(input);
 
         if let Ok((new_input, (goal_name, operation_label))) = goal_line_result {
@@ -87,13 +89,18 @@ pub(crate) fn goal_section(input: &str) -> IResult<&str, (HashMap<String, String
     Ok((input, (goals, skipped)))
 }
 
-/// Parse a single goal line: `goal_name: operation_label`
+/// Parse a single goal line: `goal_name: operation_label`, or a bare
+/// `name`, which exports the operation `name` under the same name.
 fn goal_line(input: &str) -> IResult<&str, (&str, &str)> {
     use nom::error::Error;
     
     let is_valid_identifier = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
     
     let (input, goal_name) = take_while1(is_valid_identifier).parse(input)?;
+    let (input, _) = space0.parse(input)?;
+    if let Ok((input, _)) = line_ending::<&str, Error<&str>>.parse(input) {
+        return Ok((input, (goal_name, goal_name)));
+    }
     let (input, _) = char(':').parse(input)?;
     let (input, _) = space0.parse(input)?;
     let (input, operation_label) = take_while1(is_valid_identifier).parse(input)?;
@@ -174,6 +181,17 @@ mod tests {
             "unrecognised line '%%% corrupted' in [goal] section",
             "unrecognised line 'deploy ship' in [goal] section",
         ]);
+    }
+
+    #[test]
+    fn test_goal_section_bare_name_exports_same_operation() {
+        let input = "[goal]\nbuild\ntest: run_tests\nlint  \n";
+        let (remaining, (goals, skipped)) = goal_section(input).unwrap();
+        assert_eq!(remaining, "");
+        assert!(skipped.is_empty());
+        assert_eq!(goals.get("build"), Some(&"build".to_string()));
+        assert_eq!(goals.get("lint"), Some(&"lint".to_string()));
+        assert_eq!(goals.get("test"), Some(&"run_tests".to_string()));
     }
 
     #[test]

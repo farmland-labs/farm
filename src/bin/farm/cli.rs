@@ -36,10 +36,18 @@ pub(crate) struct Args {
     )]
     pub(crate) variant: String,
 
-    /// The target operation to reach
+    /// The goal to reach (a goal, or an operation label with a warning)
     #[arg(
         long,
-        help = "The target operation to reach",
+        help = "The goal to reach: a goal from [goal], or an operation label (warns; refused with --goals-only) (env: FARM_GOAL)",
+        add = ArgValueCandidates::new(crate::cmd::completion::goal_candidates)
+    )]
+    pub(crate) goal: Option<String>,
+
+    /// Target platform to build
+    #[arg(
+        long,
+        help = "Target platform to build, e.g. linux-x86_64 (default: the host, or the [target] entry native to it)",
         add = ArgValueCandidates::new(crate::cmd::completion::target_candidates)
     )]
     pub(crate) target: Option<String>,
@@ -73,11 +81,11 @@ pub(crate) struct Args {
     )]
     pub(crate) log_output: String,
 
-    /// Run only the specified target without its dependencies
+    /// Run only the specified goal without its dependencies
     #[arg(
         long,
         short = '1',
-        help = "Run only the specified target, skip dependencies"
+        help = "Run only the specified goal, skip dependencies"
     )]
     pub(crate) only: bool,
 
@@ -88,17 +96,17 @@ pub(crate) struct Args {
     )]
     pub(crate) split_streams: bool,
 
-    /// Bypass the target cache (always re-execute even if inputs unchanged)
+    /// Bypass the operation cache (always re-execute even if inputs unchanged)
     #[arg(
         long,
         short = 'n',
-        help = "Bypass the target cache and always re-execute operations"
+        help = "Bypass the operation cache and always re-execute operations"
     )]
     pub(crate) no_cache: bool,
 
     /// Force non-interactive execution: children get /dev/null on stdin and
     /// fail fast on any prompt, even when a TTY is present. Tools/buddies pass
-    /// this. Without it, a run on a controlling TTY is interactive (ADR-081).
+    /// this. Without it, a run on a controlling TTY is interactive.
     #[arg(
         long,
         help = "Force non-interactive execution (close child stdin even on a TTY)"
@@ -125,34 +133,63 @@ pub(crate) struct Args {
     )]
     pub(crate) strict: bool,
 
+    /// Run only goals exported in the `[goal]` section, never an operation
+    /// directly. Build agents run farm this way, so the `[goal]` section is
+    /// the interface they can reach.
+    #[arg(
+        long,
+        global = true,
+        help = "Run only goals exported in the Farmfile's [goal] section, never an operation directly"
+    )]
+    pub(crate) goals_only: bool,
+
+    /// Refuse every effect in the run, even a requested or satisfied one.
+    #[arg(
+        long,
+        global = true,
+        env = "FARM_NO_EFFECTS",
+        // `FARM_NO_EFFECTS=1|true|yes|on` enables, `0|false|no|off` or empty disables
+        value_parser = clap::builder::FalseyValueParser::new(),
+        help = "Refuse every effect (deploy, publish) in the run (env: FARM_NO_EFFECTS)"
+    )]
+    pub(crate) no_effects: bool,
+
     #[command(subcommand)]
     pub(crate) command: Option<Commands>,
 }
 
 #[derive(Subcommand, Clone)]
 pub(crate) enum Commands {
-    /// Run a target operation (shortcut for --target)
+    /// Run a goal (shortcut for --goal)
     Run {
-        /// The target operation to run
-        #[arg(add = ArgValueCandidates::new(crate::cmd::completion::target_candidates))]
-        target: String,
+        /// The goal to run (a goal name or an operation label)
+        #[arg(add = ArgValueCandidates::new(crate::cmd::completion::goal_candidates))]
+        goal: String,
+
+        /// Target platform to build
+        #[arg(
+            long,
+            help = "Target platform to build, e.g. linux-x86_64 (default: the host, or the [target] entry native to it)",
+            add = ArgValueCandidates::new(crate::cmd::completion::target_candidates)
+        )]
+        target: Option<String>,
 
         /// Farmfile describing the operations and dependencies
+        // No default here: an unset value falls back to the one given
+        // before the subcommand (`farm -f X run goal`), see `pick_farmfile`.
         #[arg(
             long,
             short = 'f',
-            default_value = "Farmfile",
-            help = "Path to the Farm operation file (env: FARM_FARMFILE)"
+            help = "Path to the Farm operation file [default: Farmfile] (env: FARM_FARMFILE)"
         )]
-        farmfile: PathBuf,
+        farmfile: Option<PathBuf>,
 
         /// the variant to use on the execution
         #[arg(
             long,
-            default_value = "default",
-            help = "The variant to use for execution"
+            help = "The variant to use for execution [default: default]"
         )]
-        variant: String,
+        variant: Option<String>,
 
         /// Farm runtime directory
         #[arg(
@@ -178,16 +215,15 @@ pub(crate) enum Commands {
         /// Control where logs are written
         #[arg(
             long,
-            default_value = "file",
             help = "Where to write logs: 'file' (combined, default), 'file-split' (separate stdout/stderr), 'stdout', or 'none'"
         )]
-        log_output: String,
+        log_output: Option<String>,
 
-        /// Run only the specified target without its dependencies
+        /// Run only the specified goal without its dependencies
         #[arg(
             long,
             short = '1',
-            help = "Run only the specified target, skip dependencies"
+            help = "Run only the specified goal, skip dependencies"
         )]
         only: bool,
 
@@ -198,11 +234,11 @@ pub(crate) enum Commands {
         )]
         split_streams: bool,
 
-        /// Bypass the target cache (always re-execute even if inputs unchanged)
+        /// Bypass the operation cache (always re-execute even if inputs unchanged)
         #[arg(
             long,
             short = 'n',
-            help = "Bypass the target cache and always re-execute operations"
+            help = "Bypass the operation cache and always re-execute operations"
         )]
         no_cache: bool,
 
@@ -253,13 +289,14 @@ pub(crate) enum Commands {
     /// Parse and display the operation plan without executing
     Plan {
         /// Farmfile describing the operations and dependencies
+        // No default here: an unset value falls back to the one given
+        // before the subcommand (`farm -f X run goal`), see `pick_farmfile`.
         #[arg(
             long,
             short = 'f',
-            default_value = "Farmfile",
-            help = "Path to the Farm operation file (env: FARM_FARMFILE)"
+            help = "Path to the Farm operation file [default: Farmfile] (env: FARM_FARMFILE)"
         )]
-        farmfile: PathBuf,
+        farmfile: Option<PathBuf>,
 
         /// Filter operations by variant
         #[arg(
@@ -378,12 +415,25 @@ EXAMPLES:
         limit: usize,
     },
 
-    /// Manage target cache
+    /// Manage operation cache (without a subcommand: list the cache)
     Cache {
         #[command(subcommand)]
-        command: CacheCommands,
+        command: Option<CacheCommands>,
     },
     
+    /// List the Farmfile's targets and which of them this host can build
+    Targets {
+        /// Farmfile describing the operations and dependencies
+        // No default here: an unset value falls back to the one given
+        // before the subcommand (`farm -f X run goal`), see `pick_farmfile`.
+        #[arg(
+            long,
+            short = 'f',
+            help = "Path to the Farm operation file [default: Farmfile] (env: FARM_FARMFILE)"
+        )]
+        farmfile: Option<PathBuf>,
+    },
+
     /// Show version information and banner
     Version,
 
@@ -401,6 +451,38 @@ Setup (completions stay current: the script calls back into farm on <TAB>):
     },
 }
 
+
+/// Options given before the subcommand, e.g. `farm -f Farmfile.test run
+/// deploy`. They apply to `run`, `plan` and `targets` unless the
+/// subcommand repeats them (`farm run -f X deploy`), which wins.
+///
+/// Only values typed on the command line count; the top-level defaults
+/// must not override what the subcommand would pick by itself.
+pub(crate) struct TopLevel {
+    pub(crate) farmfile: Option<PathBuf>,
+    pub(crate) variant: Option<String>,
+    pub(crate) log_output: Option<String>,
+}
+
+impl TopLevel {
+    pub(crate) fn from_matches(matches: &clap::ArgMatches, args: &Args) -> Self {
+        let given = |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+        Self {
+            farmfile: given("farmfile").then(|| args.farmfile.clone()),
+            variant: given("variant").then(|| args.variant.clone()),
+            log_output: given("log_output").then(|| args.log_output.clone()),
+        }
+    }
+}
+
+/// The Farmfile for a subcommand: its own `-f`, else the one given
+/// before it, else `FARM_FARMFILE` and the default names.
+pub(crate) fn pick_farmfile(sub: Option<PathBuf>, top: Option<PathBuf>) -> PathBuf {
+    match sub.or(top) {
+        Some(path) => resolve_farmfile(path, true),
+        None => resolve_farmfile(PathBuf::from("Farmfile"), false),
+    }
+}
 
 /// Helper function to resolve Farmfile path with precedence:
 ///     CLI arg > env var > `Farmfile` > `farmfile`

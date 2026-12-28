@@ -46,7 +46,7 @@ struct TestWorkspace {
 /// - `FARM_CTX` shadows the `.farm/ctx/current` file these tests
 ///   write — `current_context_name` checks the env var first.
 /// - `FARM_OPS_DIR` / `FARM_BUILD_ID` / `FARM_FARMFILE` /
-///   `FARM_VARIANT` / `FARM_TARGET` could similarly redirect the
+///   `FARM_VARIANT` / `FARM_GOAL` could similarly redirect the
 ///   CLI to surfaces the tests don't control.
 ///
 /// Removing once at startup is safe because no test in this crate
@@ -63,7 +63,7 @@ fn isolate_test_env() {
             "FARM_BUILD_ID",
             "FARM_FARMFILE",
             "FARM_VARIANT",
-            "FARM_TARGET",
+            "FARM_GOAL",
         ] {
             std::env::remove_var(var);
         }
@@ -265,7 +265,7 @@ fn test_list_contexts_with_goals() {
     assert_eq!(name, "with-goal");
     assert!(goal_opt.is_some());
     let g = goal_opt.as_ref().unwrap();
-    assert_eq!(g.target, "build");
+    assert_eq!(g.name, "build");
     assert_eq!(g.variant.as_deref(), Some("debug"));
 
     // without-goal should have None
@@ -327,7 +327,7 @@ fn test_goal_write_and_read() {
     assert!(ws.file_exists(".farm/ctx/goal-test/goal.json"));
 
     let read_goal = context::read_goal(&ctx).unwrap().unwrap();
-    assert_eq!(read_goal.target, "test");
+    assert_eq!(read_goal.name, "test");
     assert_eq!(read_goal.variant.as_deref(), Some("release"));
     assert_eq!(read_goal.farmfile, "Farmfile.release");
 }
@@ -366,7 +366,7 @@ fn test_goal_json_format() {
     context::write_goal(&ctx, &goal).unwrap();
 
     let content = ws.read_file(".farm/ctx/json-test/goal.json");
-    assert!(content.contains("\"target\": \"deploy\""));
+    assert!(content.contains("\"name\": \"deploy\""));
     assert!(content.contains("\"variant\": \"prod\""));
     assert!(content.contains("\"farmfile\": \"Farmfile.prod\""));
     assert!(content.contains("\"invoked_at\""));
@@ -513,7 +513,7 @@ fn test_init_run_auto_creates_default_context() {
 
 #[test]
 fn test_context_paths_structure() {
-    let ctx = ContextPaths::new(Path::new("/workspace"), "myctx");
+    let ctx = ContextPaths::new(Path::new("/workspace"), "myctx").unwrap();
 
     assert_eq!(ctx.name, "myctx");
     assert_eq!(ctx.ctx_dir, PathBuf::from("/workspace/.farm/ctx/myctx"));
@@ -522,7 +522,7 @@ fn test_context_paths_structure() {
 
 #[test]
 fn test_mount_path_without_variant() {
-    let ctx = ContextPaths::new(Path::new("/ws"), "test");
+    let ctx = ContextPaths::new(Path::new("/ws"), "test").unwrap();
 
     let path = ctx.mount_path("build", "model", None);
     assert_eq!(path, PathBuf::from("/ws/.farm/ctx/test/mnt/build_model"));
@@ -530,7 +530,7 @@ fn test_mount_path_without_variant() {
 
 #[test]
 fn test_mount_path_with_variant() {
-    let ctx = ContextPaths::new(Path::new("/ws"), "test");
+    let ctx = ContextPaths::new(Path::new("/ws"), "test").unwrap();
 
     let path = ctx.mount_path("build", "model", Some("debug"));
     assert_eq!(path, PathBuf::from("/ws/.farm/ctx/test/mnt/build_model_debug"));
@@ -554,9 +554,9 @@ fn test_goal_per_context() {
     let goal_a = context::read_goal(&ctx_a).unwrap().unwrap();
     let goal_b = context::read_goal(&ctx_b).unwrap().unwrap();
 
-    assert_eq!(goal_a.target, "build");
+    assert_eq!(goal_a.name, "build");
     assert_eq!(goal_a.variant.as_deref(), Some("debug"));
-    assert_eq!(goal_b.target, "test");
+    assert_eq!(goal_b.name, "test");
     assert_eq!(goal_b.variant.as_deref(), Some("release"));
 }
 
@@ -582,7 +582,7 @@ fn test_switch_preserves_state() {
     let goal = context::read_goal(&ctx_a).unwrap().unwrap();
     let state = context::read_state(&ctx_a).unwrap().unwrap();
 
-    assert_eq!(goal.target, "build");
+    assert_eq!(goal.name, "build");
     assert_eq!(state.status, ExecutionStatus::Completed);
 }
 

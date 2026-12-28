@@ -266,32 +266,18 @@ work: echo "testing"
         result.stderr
     );
 
-    // Parse the JSON to verify structure
     let json: serde_json::Value =
         serde_json::from_str(&result.stdout).expect("should output valid JSON");
 
-    // Structure format is designed for tooling - safe output without secrets
-    assert!(json.get("operations").is_some(), "should have operations");
-    assert!(json.get("variants").is_some(), "should have variants");
-
-    // Operations should have label, depends, task_count, goal
-    let ops = json["operations"].as_array().expect("operations should be array");
-    for op in ops {
-        assert!(op.get("label").is_some(), "operation should have label");
-        assert!(op.get("depends").is_some(), "operation should have depends");
-        assert!(
-            op.get("task_count").is_some(),
-            "operation should have task_count"
-        );
-        // goal may be null
-    }
-
-    // Verify the goal is properly mapped
-    let test_op = ops.iter().find(|op| op["label"] == "test").unwrap();
-    assert_eq!(
-        test_op["goal"], "all",
-        "test operation should have goal 'all'"
-    );
+    // Names only: goals, variants, targets and effects, a schema version and the Farmfile hash
+    assert_eq!(json["schema"], 3);
+    assert!(json["farmfile_hash"].as_str().unwrap().starts_with("sha256:"));
+    assert_eq!(json["variants"], serde_json::json!(["debug"]));
+    assert_eq!(json["goals"], serde_json::json!([{ "name": "all", "requires_host": [], "effects": [] }]));
+    assert_eq!(json["effects"], serde_json::json!([]));
+    assert_eq!(json["targets"], serde_json::json!([]), "no [target] section");
+    assert_eq!(json["unrecognised"], 0);
+    assert!(json.get("operations").is_none(), "operations stay out");
 }
 
 #[test]
@@ -460,10 +446,49 @@ work:
         "structure format should not expose env vars"
     );
 
-    // But task_count should be there
-    let json: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
-    let ops = json["operations"].as_array().unwrap();
-    assert_eq!(ops[0]["task_count"], 1, "should show task count");
+}
+
+#[test]
+fn test_plan_structure_omits_free_text() {
+    let ws = TestWorkspace::new();
+    ws.write_farmfile(
+        "version: 1\n\n[goal]\nbuild: compile\n\n[.compile]\nhelp: token is hunter2\nwork: echo build\n",
+    );
+
+    let result = ws.plan(&["--format", "structure"]);
+    assert!(result.success, "{}", result.stderr);
+    assert!(!result.stdout.contains("hunter2"), "help texts stay out: {}", result.stdout);
+    assert!(!result.stdout.contains("compile"), "operation labels stay out: {}", result.stdout);
+}
+
+/// `plan` only parses: nothing from the Farmfile runs.
+#[test]
+fn test_plan_structure_runs_nothing() {
+    let ws = TestWorkspace::new();
+    let marker = ws.dir.path().join("ran");
+    ws.write_farmfile(&format!(
+        "version: 1\n\n[goal]\nbuild: compile\n\n[.compile]\nwork: touch {}\n",
+        marker.display()
+    ));
+
+    for format in ["structure", "tree", "json"] {
+        let result = ws.plan(&["--format", format]);
+        assert!(result.success, "{format}: {}", result.stderr);
+        assert!(!marker.exists(), "farm plan --format {format} ran work:");
+    }
+}
+
+#[test]
+fn test_plan_structure_refuses_large_farmfile() {
+    let ws = TestWorkspace::new();
+    let mut content = String::from("version: 1\n\n[.build]\nwork: echo build\n");
+    content.push_str(&"# padding\n".repeat(30_000));
+    ws.write_farmfile(&content);
+
+    let result = ws.plan(&["--format", "structure"]);
+    assert!(!result.success);
+    assert!(result.stderr.contains("larger than"), "{}", result.stderr);
+    assert!(result.stdout.is_empty());
 }
 
 // =============================================================================
@@ -509,10 +534,10 @@ fn test_plan_lenient_warns_and_ignores_unknown_parts() {
     assert!(result.stderr.contains("Farmfile:3: unknown section '[secrets]'"), "{}", result.stderr);
     assert!(result.stderr.contains("Farmfile:9: unknown field 'timeout' in operation 'build'"), "{}", result.stderr);
 
-    // stdout stays machine-readable and carries the warnings too
+    // stdout stays machine-readable and counts the skipped parts without quoting them
     let json: serde_json::Value = serde_json::from_str(&result.stdout).expect("structure output is JSON");
-    assert_eq!(json["operations"][0]["label"], "build");
-    assert_eq!(json["warnings"].as_array().unwrap().len(), 2);
+    assert_eq!(json["unrecognised"], 2);
+    assert!(!result.stdout.contains("secrets"), "{}", result.stdout);
 }
 
 #[test]

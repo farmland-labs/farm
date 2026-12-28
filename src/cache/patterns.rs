@@ -6,6 +6,10 @@
 //! is selected when it matches at least one include and no exclude. Includes are
 //! expanded with `glob`; excludes are matched against the workspace-relative path
 //! (or the absolute path, for absolute exclude patterns).
+//!
+//! A pattern ending in `/` means everything below that directory, at any
+//! depth: `src/` == `src/**/*` as an include and `!dist/` == `!dist/**` as an
+//! exclude. The root `/` alone is left as written.
 
 use std::path::{Path, PathBuf};
 
@@ -27,26 +31,34 @@ pub struct PatternSet {
     excludes: Vec<Pattern>,
 }
 
+/// Expand the directory shorthand: `dir/` becomes `dir/` + `tail`
+/// (everything below `dir`). Other patterns, and the root `/` alone, are
+/// returned unchanged.
+fn expand_dir_shorthand(pattern: &str, tail: &str) -> String {
+    match pattern.strip_suffix('/') {
+        Some(dir) if !dir.is_empty() => format!("{dir}/{tail}"),
+        _ => pattern.to_string(),
+    }
+}
+
 impl PatternSet {
-    /// Compile a pattern list. Exclude patterns ending in `/` are shorthand for
-    /// everything below that directory (`dist/` == `dist/**`).
+    /// Compile a pattern list. Patterns ending in `/` are shorthand for
+    /// everything below that directory: `src/` == `src/**/*` (include),
+    /// `!dist/` == `!dist/**` (exclude).
     pub fn new(patterns: &[String]) -> Result<Self, String> {
         let split = split_patterns(patterns);
         let excludes = split
             .excludes
             .iter()
             .map(|p| {
-                let normalized = match p.strip_suffix('/') {
-                    Some(dir) => format!("{dir}/**"),
-                    None => p.to_string(),
-                };
+                let normalized = expand_dir_shorthand(p, "**");
                 Pattern::new(&normalized)
                     .map_err(|e| format!("Invalid exclude pattern '!{p}': {e}"))
             })
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok(Self {
-            includes: split.includes.iter().map(|p| p.to_string()).collect(),
+            includes: split.includes.iter().map(|p| expand_dir_shorthand(p, "**/*")).collect(),
             excludes,
         })
     }
@@ -165,6 +177,23 @@ mod tests {
         assert!(set.is_excluded(ws, Path::new("firmware/x/y.bin")));
         assert!(set.is_excluded(ws, Path::new("/ws/firmware/x/y.bin")));
         assert!(!set.is_excluded(ws, Path::new("/ws/src/firmware.rs")));
+    }
+
+    #[test]
+    fn trailing_slash_include_is_recursive() {
+        let ws = workspace();
+        let set = PatternSet::new(&s(&["firmware/"])).unwrap();
+        assert_eq!(rel(ws.path(), set.expand_files(ws.path())), vec!["firmware/a/b.bin", "firmware/c.rs"]);
+        // Combined with the exclude shorthand.
+        let set = PatternSet::new(&s(&["src/", "!src/gen/"])).unwrap();
+        assert_eq!(rel(ws.path(), set.expand_files(ws.path())), vec!["src/main.rs"]);
+    }
+
+    #[test]
+    fn root_alone_is_not_expanded() {
+        assert_eq!(expand_dir_shorthand("/", "**/*"), "/");
+        assert_eq!(expand_dir_shorthand("/opt/", "**/*"), "/opt/**/*");
+        assert_eq!(expand_dir_shorthand("src", "**/*"), "src");
     }
 
     #[test]

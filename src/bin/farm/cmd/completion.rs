@@ -59,7 +59,7 @@ pub(crate) fn handle_completions_command(shell: &str) -> Result<(), Box<dyn std:
 ///
 /// TODO: honor `-f/--farmfile` from the command line being completed; the
 ///       candidates API only sees the current word.
-pub(crate) fn target_candidates() -> Vec<CompletionCandidate> {
+pub(crate) fn goal_candidates() -> Vec<CompletionCandidate> {
     let farmfile = resolve_farmfile(PathBuf::from("Farmfile"), false);
     let Ok(content) = std::fs::read_to_string(&farmfile) else {
         return Vec::new();
@@ -93,6 +93,28 @@ pub(crate) fn target_candidates() -> Vec<CompletionCandidate> {
     });
 
     goal_candidates.chain(operation_candidates).collect()
+}
+
+/// Target platforms of the Farmfile's `[target]` section, described by how
+/// this host relates to them (native / cross / not on this host). Empty
+/// without a section or a Farmfile.
+pub(crate) fn target_candidates() -> Vec<CompletionCandidate> {
+    let farmfile = resolve_farmfile(PathBuf::from("Farmfile"), false);
+    let Ok(content) = std::fs::read_to_string(&farmfile) else {
+        return Vec::new();
+    };
+    let Ok(plan) = farm::vendor::parse::parse_plan(&content) else {
+        return Vec::new();
+    };
+    let host = farm::vendor::protocol::platform::detect_host().ok();
+    plan.targets
+        .unwrap_or_default()
+        .iter()
+        .map(|decl| {
+            let help = host.as_ref().map(|h| crate::cmd::targets::describe(decl, h));
+            CompletionCandidate::new(&decl.name).help(help.map(Into::into))
+        })
+        .collect()
 }
 
 /// How many recent runs completion offers.
@@ -133,7 +155,7 @@ pub(crate) fn run_candidates() -> Vec<CompletionCandidate> {
 
 /// `farm log RUN`: goals and operations, then recent runs.
 pub(crate) fn log_run_candidates() -> Vec<CompletionCandidate> {
-    let mut candidates = target_candidates();
+    let mut candidates = goal_candidates();
     candidates.extend(run_candidates());
     candidates
 }

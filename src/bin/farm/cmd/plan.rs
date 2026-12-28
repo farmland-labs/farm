@@ -2,11 +2,18 @@
 
 //! `farm plan` command.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use crate::cmd::structure;
 use farm::vendor::log::info;
 use colored::*;
 
 pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, format: String, verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
+    // Machine output for untrusted Farmfiles: own reading and checks.
+    if format == "structure" {
+        return handle_structure(&farmfile);
+    }
+
     // Read and parse the Farmfile
     let content = std::fs::read_to_string(&farmfile)
         .map_err(|e| format!("❌ Failed to read config file {}: {}", farmfile.display(), e))?;
@@ -39,8 +46,14 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
         .map(|(goal, op)| (op.as_str(), goal.as_str()))
         .collect();
     
+    // `[target]` names, or the host when there is no section
+    let targets_str = match &plan.targets {
+        Some(targets) => targets.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", "),
+        None => "host only (no [target] section)".to_string(),
+    };
+
     // Check if we should use colors (TTY check)
-    let use_colors = atty::is(atty::Stream::Stdout);
+    let use_colors = std::io::IsTerminal::is_terminal(&std::io::stdout());
     
     match format.as_str() {
         "tree" => {
@@ -54,6 +67,7 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
             // Format values with bold if terminal supports it
             let farmfile_val = if use_colors { farmfile.display().to_string().bold().to_string() } else { farmfile.display().to_string() };
             let variants_val = if use_colors { variants_str.bold().to_string() } else { variants_str };
+            let targets_val = if use_colors { targets_str.bold().to_string() } else { targets_str.clone() };
             let ops_val = if use_colors { plan.operations.len().to_string().bold().to_string() } else { plan.operations.len().to_string() };
             let goals_val = if use_colors { plan.goals.len().to_string().bold().to_string() } else { plan.goals.len().to_string() };
             
@@ -61,6 +75,7 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
             println!();
             println!("   Farmfile:   {}", farmfile_val);
             println!("   Variants:   {}", variants_val);
+            println!("   Targets:    {}", targets_val);
             println!("   Operations: {}", ops_val);
             println!("   Goals:      {}", goals_val);
             println!();
@@ -70,6 +85,7 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
             } else {
                 println!("{}", runtime_plan.pretty_print_graph_colored(use_colors));
             }
+            print_shared_effects(&runtime_plan);
         }
         "list" => {
             let variants_str = if plan.variants.is_empty() { 
@@ -81,6 +97,7 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
             // Format values with bold if terminal supports it
             let farmfile_val = if use_colors { farmfile.display().to_string().bold().to_string() } else { farmfile.display().to_string() };
             let variants_val = if use_colors { variants_str.bold().to_string() } else { variants_str };
+            let targets_val = if use_colors { targets_str.bold().to_string() } else { targets_str.clone() };
             let ops_val = if use_colors { plan.operations.len().to_string().bold().to_string() } else { plan.operations.len().to_string() };
             let goals_val = if use_colors { plan.goals.len().to_string().bold().to_string() } else { plan.goals.len().to_string() };
             
@@ -88,6 +105,7 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
             println!();
             println!("   Farmfile:   {}", farmfile_val);
             println!("   Variants:   {}", variants_val);
+            println!("   Targets:    {}", targets_val);
             println!("   Operations: {}", ops_val);
             println!("   Goals:      {}", goals_val);
             println!();
@@ -105,21 +123,30 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
                     None => String::new(),
                 };
 
-                // Print operation with goal indicator if applicable (bold)
+                // `goal -> operation`, or just the goal when both share a name (bold)
                 if let Some(goal_name) = goals_by_operation.get(stage.label.as_str()) {
-                    if use_colors {
-                        println!("  {}. {} → {} (depends: {}){}", i + 1, stage.label, goal_name.yellow().bold(), depends_str, help_str);
-                    } else {
-                        println!("  {}. {} → {} (depends: {}){}", i + 1, stage.label, goal_name, depends_str, help_str);
-                    }
+                    let goal = if use_colors { goal_name.yellow().bold().to_string() } else { goal_name.to_string() };
+                    let op = if *goal_name == stage.label { String::new() } else { format!(" -> {}", stage.label) };
+                    println!("  {}. {}{} (depends: {}){}", i + 1, goal, op, depends_str, help_str);
                 } else {
                     println!("  {}. {} (depends: {}){}", i + 1, stage.label, depends_str, help_str);
                 }
                 if !stage.tasks.is_empty() {
                     println!("     work: {} task(s)", stage.tasks.len());
                 }
+                if let Some(pattern) = &stage.requires_host {
+                    println!("     requires host: {}", pattern);
+                }
+                if stage.effect {
+                    // `farm run` skips it when it is already done
+                    match &stage.probe {
+                        Some(probe) => println!("     effect, probe: {}", probe.lines().next().unwrap_or_default()),
+                        None => println!("     effect"),
+                    }
+                }
                 println!();
             }
+            print_shared_effects(&runtime_plan);
         }
         "dot" => {
             use petgraph::dot::{Dot, Config};
@@ -130,32 +157,6 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
                 .map_err(|e| format!("Failed to serialize plan to JSON: {}", e))?;
             println!("{}", json);
         }
-        "structure" => {
-            // Safe structural output: only labels, dependencies, variants, and goals.
-            // Deliberately omits tasks/commands which may contain secrets or
-            // embedded environment variables. Designed for machine consumption
-            // (e.g., CI announce, UI discovery).
-            //
-            // Goals map user-facing names to internal operations. Only operations
-            // with a goal are triggerable from the UI.
-            let structure = serde_json::json!({
-                "variants": plan.variants,
-                "operations": plan.operations.iter().map(|op| {
-                    serde_json::json!({
-                        "label": op.label,
-                        "depends": op.depends,
-                        "task_count": op.tasks.len(),
-                        "goal": goals_by_operation.get(op.label.as_str()),
-                        "help": op.help,
-                    })
-                }).collect::<Vec<_>>(),
-                // Skipped (unrecognised) Farmfile content, `[{line, message}]`
-                "warnings": plan.warnings,
-            });
-            let json = serde_json::to_string_pretty(&structure)
-                .map_err(|e| format!("Failed to serialize structure to JSON: {}", e))?;
-            println!("{}", json);
-        }
         _ => {
             return Err(format!("Unknown format: {}. Use 'tree', 'list', 'dot', 'json', or 'structure'", format).into());
         }
@@ -164,3 +165,30 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
     Ok(())
 }
 
+/// Hints for effects without `input:` (farm ADR 0002 §7) and effects
+/// several goals pull in (§8).
+fn print_shared_effects(plan: &farm::plan::Plan) {
+    for label in plan.effects_without_input() {
+        println!("⚠️  {}", farm::plan::no_input_hint(label));
+    }
+    for shared in plan.shared_effects() {
+        println!("⚠️  {}", shared.hint());
+    }
+}
+
+/// `farm plan --format structure`: names only, see [`crate::cmd::structure`].
+fn handle_structure(farmfile: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let (bytes, content) = structure::read_farmfile(farmfile)
+        .map_err(|e| format!("❌ {}: {}", farmfile.display(), e))?;
+    let plan = match crate::cmd::farmfile::parse_farmfile(farmfile, &content) {
+        Ok(plan) => plan,
+        Err(e) => {
+            eprintln!("{}", e);
+            std::process::exit(1);
+        }
+    };
+    let structure = structure::structure(&bytes, &plan)
+        .map_err(|e| format!("❌ {}: {}", farmfile.display(), e))?;
+    println!("{}", serde_json::to_string(&structure)?);
+    Ok(())
+}

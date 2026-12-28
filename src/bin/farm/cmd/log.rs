@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use colored::Colorize;
-use farm::log_view::{normalize, NormalizeOptions};
+use farm::log_view::{normalize, normalize_tagged, NormalizeOptions};
 use farm::manifest::RunStatus;
 use farm::runs::{self, RunEntry};
 
@@ -81,13 +81,13 @@ fn log_paths(run: &RunEntry) -> Vec<PathBuf> {
         return vec![combined];
     }
 
-    let (Some(goal), Some(variant)) = (run.goal(), run.variant()) else {
+    let Some(stem) = run.log_stem() else {
         return Vec::new();
     };
 
     [
-        run.log_dir().join(format!("{}_{}_stdout.log", goal, variant)),
-        run.log_dir().join(format!("{}_{}_stderr.log", goal, variant)),
+        run.log_dir().join(format!("{stem}_stdout.log")),
+        run.log_dir().join(format!("{stem}_stderr.log")),
     ]
     .into_iter()
     .filter(|p| p.exists())
@@ -95,8 +95,9 @@ fn log_paths(run: &RunEntry) -> Vec<PathBuf> {
 }
 
 /// Read a run's log. Bytes are decoded lossily — a task that emits invalid
-/// UTF-8 should still be readable rather than erroring out.
-fn read_log(run: &RunEntry) -> Result<String, String> {
+/// UTF-8 should still be readable rather than erroring out. Each file is
+/// passed through `render` on its own (each carries its own tag line).
+fn read_log(run: &RunEntry, render: impl Fn(&str) -> String) -> Result<String, String> {
     let paths = log_paths(run);
     if paths.is_empty() {
         return Err(format!(
@@ -113,7 +114,7 @@ fn read_log(run: &RunEntry) -> Result<String, String> {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             content.push_str(&format!("[farm] --- {} ---\n", name));
         }
-        content.push_str(&String::from_utf8_lossy(&bytes));
+        content.push_str(&render(&String::from_utf8_lossy(&bytes)));
     }
 
     Ok(content)
@@ -121,19 +122,15 @@ fn read_log(run: &RunEntry) -> Result<String, String> {
 
 /// Read a run's log and apply the read-side normalization, unless `--raw`.
 fn render(run: &RunEntry, args: &LogArgs) -> Result<String, String> {
-    let content = read_log(run)?;
-
     if args.raw {
-        return Ok(content);
+        return read_log(run, str::to_string);
     }
 
-    Ok(normalize(
-        &content,
-        &NormalizeOptions {
-            only_output: args.only_output,
-            run_ids: vec![run.build_id.clone()],
-        },
-    ))
+    let options = NormalizeOptions {
+        only_output: args.only_output,
+        run_ids: vec![run.build_id.clone()],
+    };
+    read_log(run, |content| normalize(content, &options))
 }
 
 fn print_run_list(selection: &runs::Selection, limit: usize) -> CmdResult {
@@ -177,18 +174,21 @@ fn run_line(run: &RunEntry) -> String {
         RunStatus::Ok => ("✓".green(), "ok".green()),
         RunStatus::Fail => ("✗".red(), "fail".red()),
         RunStatus::Running => ("•".yellow(), "running".yellow()),
+        RunStatus::Cancelled => ("⊘".yellow(), "cancelled".yellow()),
     };
     let mode = if run.interactive() { "tty" } else { "" };
     let short = run.short_id();
     let head = &run.build_id[..run.build_id.len() - short.len()];
+    let platform = run.manifest.as_ref().map(|m| m.platform_label()).unwrap_or_default();
 
     format!(
-        "{} {:<7} {}  {:>7} {:<3}  {}{}",
+        "{} {:<7} {}  {:>7} {:<3}  {:<14}  {}{}",
         marker,
         status,
         started_local(run),
         duration(run),
         mode.dimmed(),
+        platform.dimmed(),
         head.dimmed(),
         short.cyan().bold()
     )
@@ -215,6 +215,7 @@ pub(crate) fn status_word(run: &RunEntry) -> &'static str {
         RunStatus::Ok => "ok",
         RunStatus::Fail => "fail",
         RunStatus::Running => "running",
+        RunStatus::Cancelled => "cancelled",
     }
 }
 
@@ -269,12 +270,11 @@ fn print_diff(farm_dir: &Path, selection: &runs::Selection, args: &LogArgs) -> C
     let options = NormalizeOptions { only_output: args.only_output, run_ids };
 
     let render_one = |run: &RunEntry| -> Result<String, String> {
-        let content = read_log(run)?;
-        Ok(if args.raw {
-            content
+        if args.raw {
+            read_log(run, str::to_string)
         } else {
-            normalize(&content, &options)
-        })
+            read_log(run, |content| normalize(content, &options))
+        }
     };
 
     let old_text = render_one(older)?;
@@ -338,7 +338,7 @@ fn describe(run: &RunEntry) -> String {
 fn follow(farm_dir: &Path, run: &RunEntry, args: &LogArgs) -> CmdResult {
     let paths = log_paths(run);
     let Some(path) = paths.first() else {
-        return Err(read_log(run).unwrap_err().into());
+        return Err(read_log(run, str::to_string).unwrap_err().into());
     };
 
     if paths.len() > 1 {
@@ -350,17 +350,23 @@ fn follow(farm_dir: &Path, run: &RunEntry, args: &LogArgs) -> CmdResult {
 
     let mut offset = 0u64;
     let mut stdout = std::io::stdout();
+    // The run's tag, from the file's first line; later reads start mid-file.
+    let mut tag: Option<String> = None;
 
     loop {
         let bytes = std::fs::read(path).unwrap_or_default();
         if bytes.len() as u64 > offset {
+            if tag.is_none() {
+                tag = farm::framing::tag_of(&String::from_utf8_lossy(&bytes)).map(str::to_string);
+            }
             let fresh = &bytes[offset as usize..];
             let text = String::from_utf8_lossy(fresh);
             let text = if args.raw {
                 text.into_owned()
             } else {
-                normalize(
+                normalize_tagged(
                     &text,
+                    tag.as_deref(),
                     &NormalizeOptions {
                         only_output: args.only_output,
                         run_ids: vec![run.build_id.clone()],

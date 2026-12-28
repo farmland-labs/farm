@@ -1,14 +1,14 @@
 //! SPDX-License-Identifier: MIT OR Apache-2.0
 
 
-//! Interactive execution (ADR-081): when `farm` is attached to a controlling
+//! Interactive execution: when `farm` is attached to a controlling
 //! TTY and `--non-interactive` is not passed, operations run through a PTY so
 //! the child sees a real terminal, farm relays keystrokes into it, and a clean
 //! (ANSI-stripped) copy of the output is still tee'd to the build log.
 //!
 //! These tests drive `farm` itself behind a PTY so its stdin/stdout are ttys —
 //! the same condition a developer's terminal provides — and are Unix-only
-//! (the Windows ConPTY path is validated separately, per ADR-081).
+//! (the Windows ConPTY path is not covered here).
 
 #![cfg(unix)]
 
@@ -47,7 +47,7 @@ fn isolate_test_env() {
             "FARM_BUILD_ID",
             "FARM_FARMFILE",
             "FARM_VARIANT",
-            "FARM_TARGET",
+            "FARM_GOAL",
         ] {
             std::env::remove_var(var);
         }
@@ -217,7 +217,7 @@ fn ctrl_c_interrupts_the_running_task_not_farm() {
 
 /// A task that traps SIGINT survives the first Ctrl-C; a second consecutive
 /// Ctrl-C escalates to a farm-issued force-kill (SIGKILL of the child's process
-/// group). This is the ADR-081 "press Ctrl-C again to force-kill" escape hatch.
+/// group). This is the "press Ctrl-C again to force-kill" escape hatch.
 #[test]
 fn double_ctrl_c_force_kills_a_signal_trapping_task() {
     isolate_test_env();

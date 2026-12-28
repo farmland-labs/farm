@@ -56,7 +56,7 @@ pub struct PruneOutcome {
     pub errors: Vec<String>,
 }
 
-/// Prune old runs of `goal` + `variant`.
+/// Prune old runs of `goal` + `variant` + `target`.
 ///
 /// Call this *after* the current run's stub manifest exists, so rule 1 protects
 /// the run that is about to execute.
@@ -64,9 +64,13 @@ pub fn prune(
     farm_dir: &Path,
     goal: &str,
     variant: &str,
+    target: &str,
     policy: &RetentionPolicy,
 ) -> PruneOutcome {
-    let runs = find_runs(farm_dir, goal, Some(variant));
+    let runs: Vec<_> = find_runs(farm_dir, goal, Some(variant))
+        .into_iter()
+        .filter(|run| run.target() == Some(target))
+        .collect();
     let now = SystemTime::now();
     let mut outcome = PruneOutcome::default();
 
@@ -93,7 +97,7 @@ pub fn prune(
             continue;
         }
 
-        match std::fs::remove_dir_all(&run.dir) {
+        match crate::farm_dir::remove(farm_dir, &run.dir) {
             Ok(()) => outcome.removed.push(run.build_id.clone()),
             Err(e) => outcome
                 .errors
@@ -139,7 +143,7 @@ pub fn prune_all(farm_dir: &Path, keep: usize) -> PruneOutcome {
             continue;
         }
 
-        match std::fs::remove_dir_all(&run.dir) {
+        match crate::farm_dir::remove(farm_dir, &run.dir) {
             Ok(()) => outcome.removed.push(run.build_id.clone()),
             Err(e) => outcome
                 .errors
@@ -173,7 +177,7 @@ pub fn prune_orphans(farm_dir: &Path, policy: &RetentionPolicy) -> PruneOutcome 
             continue;
         }
 
-        match std::fs::remove_dir_all(&run.dir) {
+        match crate::farm_dir::remove(farm_dir, &run.dir) {
             Ok(()) => outcome.removed.push(run.build_id.clone()),
             Err(e) => outcome
                 .errors
@@ -187,6 +191,10 @@ pub fn prune_orphans(farm_dir: &Path, policy: &RetentionPolicy) -> PruneOutcome 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_platform() -> crate::target::BuildPlatform {
+        crate::target::BuildPlatform::native(crate::vendor::protocol::platform::Platform::parse("linux-x86_64").unwrap())
+    }
     use crate::manifest::ReplayManifest;
     use std::path::PathBuf;
 
@@ -206,7 +214,7 @@ mod tests {
 
         let started = SystemTime::now() - age;
         let mut manifest =
-            ReplayManifest::running(build_id, "test", "default", false, started);
+            ReplayManifest::running(build_id, "test", "default", &test_platform(), false, started);
         manifest.status = Some(status);
         manifest.success = status == RunStatus::Ok;
         manifest.write_to(&dir).unwrap();
@@ -233,7 +241,7 @@ mod tests {
         }
 
         let policy = RetentionPolicy { keep: 3, ..Default::default() };
-        let outcome = prune(&farm_dir, "test", "default", &policy);
+        let outcome = prune(&farm_dir, "test", "default", "linux-x86_64", &policy);
 
         assert_eq!(outcome.kept, 3);
         assert_eq!(outcome.removed.len(), 5);
@@ -251,7 +259,7 @@ mod tests {
         }
 
         let policy = RetentionPolicy { keep: 3, ..Default::default() };
-        prune(&farm_dir, "test", "default", &policy);
+        prune(&farm_dir, "test", "default", "linux-x86_64", &policy);
 
         let left = remaining(&farm_dir);
         assert!(left.contains(&"the-failure".to_string()), "got {:?}", left);
@@ -269,7 +277,7 @@ mod tests {
         }
 
         let policy = RetentionPolicy { keep: 2, ..Default::default() };
-        prune(&farm_dir, "test", "default", &policy);
+        prune(&farm_dir, "test", "default", "linux-x86_64", &policy);
 
         let left = remaining(&farm_dir);
         assert!(left.contains(&"new-failure".to_string()), "got {:?}", left);
@@ -287,7 +295,7 @@ mod tests {
         }
 
         let policy = RetentionPolicy { keep: 1, ..Default::default() };
-        prune(&farm_dir, "test", "default", &policy);
+        prune(&farm_dir, "test", "default", "linux-x86_64", &policy);
 
         assert!(remaining(&farm_dir).contains(&"in-flight".to_string()));
     }
@@ -298,7 +306,7 @@ mod tests {
         let farm_dir = temp_farm_dir();
         write_run(&farm_dir, "long-runner", RunStatus::Running, secs(30 * 24 * 3600));
 
-        let outcome = prune(&farm_dir, "test", "default", &RetentionPolicy::default());
+        let outcome = prune(&farm_dir, "test", "default", "linux-x86_64", &RetentionPolicy::default());
 
         assert!(outcome.removed.is_empty());
         assert_eq!(remaining(&farm_dir), vec!["long-runner"]);
@@ -311,7 +319,7 @@ mod tests {
         write_run(&farm_dir, "recent", RunStatus::Ok, secs(60));
 
         let policy = RetentionPolicy { keep: 10, max_age: secs(24 * 3600) };
-        let outcome = prune(&farm_dir, "test", "default", &policy);
+        let outcome = prune(&farm_dir, "test", "default", "linux-x86_64", &policy);
 
         assert_eq!(outcome.removed, vec!["ancient"]);
         assert_eq!(remaining(&farm_dir), vec!["recent"]);
@@ -326,12 +334,12 @@ mod tests {
         // A run of a different goal, well past the keep count for "test".
         let dir = farm_dir.join("run").join("other-goal");
         std::fs::create_dir_all(&dir).unwrap();
-        ReplayManifest::running("other-goal", "build", "default", false, SystemTime::now())
+        ReplayManifest::running("other-goal", "build", "default", &test_platform(), false, SystemTime::now())
             .write_to(&dir)
             .unwrap();
 
         let policy = RetentionPolicy { keep: 1, ..Default::default() };
-        prune(&farm_dir, "test", "default", &policy);
+        prune(&farm_dir, "test", "default", "linux-x86_64", &policy);
 
         assert!(remaining(&farm_dir).contains(&"other-goal".to_string()));
     }
@@ -397,7 +405,7 @@ mod tests {
         let dir = farm_dir.join("run").join("build-failure");
         std::fs::create_dir_all(&dir).unwrap();
         let mut other =
-            ReplayManifest::running("build-failure", "build", "default", false, SystemTime::now() - secs(950));
+            ReplayManifest::running("build-failure", "build", "default", &test_platform(), false, SystemTime::now() - secs(950));
         other.status = Some(RunStatus::Fail);
         other.write_to(&dir).unwrap();
 

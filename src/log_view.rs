@@ -11,6 +11,10 @@
 //!
 //! What is deliberately *kept*: `exit_code`, `success`, `stage`, `variant` and
 //! `cmd`. Those change only when something meaningful changed.
+//!
+//! farm's lines are recognised by the run's tag (see `framing`) and shown
+//! with plain `[farm]`. A task line that looks like farm's is shown as it
+//! is, preceded by a note that it came from the task.
 
 /// What to strip when rendering a log.
 #[derive(Debug, Clone, Default)]
@@ -28,20 +32,40 @@ const RUN_PLACEHOLDER: &str = "{run}";
 /// Framing fields that change on every run regardless of what happened.
 const VOLATILE_FIELDS: [&str; 3] = ["timestamp_start=", "timestamp_end=", "duration_ms="];
 
-/// Normalize a log for display or comparison.
+/// Shown before a task line that looks like one of farm's.
+const IMITATION_NOTE: &str = "[farm] note: unexpected farm marker in the next line: it is task output!";
+
+/// Normalize a log file for display or comparison.
 pub fn normalize(content: &str, options: &NormalizeOptions) -> String {
+    normalize_tagged(content, crate::framing::tag_of(content), options)
+}
+
+/// [`normalize`] for part of a log file (`farm log --follow`), given the
+/// `tag` read from the file's first line.
+pub fn normalize_tagged(content: &str, tag: Option<&str>, options: &NormalizeOptions) -> String {
     let mut out = String::with_capacity(content.len());
 
     for line in content.lines() {
         let line = collapse_carriage_returns(line);
+        // A log file can be edited by anything that ran in the workspace:
+        // never pass control sequences on to the reader's terminal.
+        let safe = crate::control_chars::sanitize_line(line);
+        let line = safe.as_str();
 
-        if is_framing(line) {
-            if options.only_output {
-                continue;
+        match tag.and_then(|tag| crate::framing::strip_tag(line, tag)) {
+            Some(text) => {
+                if options.only_output {
+                    continue;
+                }
+                out.push_str(&strip_volatile_fields(&format!("{} {text}", crate::framing::PLAIN)));
             }
-            out.push_str(&strip_volatile_fields(line));
-        } else {
-            out.push_str(line);
+            None => {
+                if !options.only_output && crate::framing::imitates(line) {
+                    out.push_str(IMITATION_NOTE);
+                    out.push('\n');
+                }
+                out.push_str(line);
+            }
         }
 
         out.push('\n');
@@ -54,11 +78,6 @@ pub fn normalize(content: &str, options: &NormalizeOptions) -> String {
     }
 
     out
-}
-
-/// True for lines farm emitted itself rather than the task.
-fn is_framing(line: &str) -> bool {
-    line.starts_with("[farm] ")
 }
 
 /// Apply terminal carriage-return semantics: `\r` returns to column zero, so
@@ -82,7 +101,8 @@ fn collapse_carriage_returns(line: &str) -> &str {
 /// command line would be worse than leaving it alone. Nothing volatile is
 /// emitted on those lines anyway.
 fn strip_volatile_fields(line: &str) -> String {
-    if line.starts_with("[farm] cmd=") {
+    // Further lines of a multi-line `cmd=` are indented: `[farm]   …`.
+    if line.starts_with("[farm] cmd=") || line.starts_with("[farm]  ") {
         return line.to_string();
     }
 
@@ -98,12 +118,19 @@ fn strip_volatile_fields(line: &str) -> String {
 mod tests {
     use super::*;
 
+    const TAG: &str = "[farm:0123abcd]";
+
+    /// `log` as written to a file: farm's lines carry the run's tag.
+    fn t(log: &str) -> String {
+        log.replace("[farm]", TAG)
+    }
+
     #[test]
     fn strips_timestamps_and_durations_but_keeps_outcome() {
         let log = "[farm] stage=test variant=default timestamp_start=2026-08-03T21:28:38.671Z\n\
                    [farm] exit_code=0 success=true duration_ms=7 timestamp_end=2026-08-03T21:28:38.679Z\n";
 
-        let out = normalize(log, &NormalizeOptions::default());
+        let out = normalize(&t(log), &NormalizeOptions::default());
 
         assert_eq!(
             out,
@@ -122,7 +149,8 @@ mod tests {
                       [farm] exit_code=0 success=true duration_ms=912 timestamp_end=2026-08-04T09:15:23.412Z\n";
 
         let options = NormalizeOptions::default();
-        assert_eq!(normalize(first, &options), normalize(second, &options));
+        let second = second.replace("[farm]", "[farm:fedc9876]");
+        assert_eq!(normalize(&t(first), &options), normalize(&second, &options));
     }
 
     /// A real difference must survive normalization.
@@ -132,7 +160,7 @@ mod tests {
         let failed = "[farm] exit_code=1 success=false duration_ms=9 timestamp_end=2026-08-03T21:00:00Z\n";
 
         let options = NormalizeOptions::default();
-        assert_ne!(normalize(ok, &options), normalize(failed, &options));
+        assert_ne!(normalize(&t(ok), &options), normalize(&t(failed), &options));
     }
 
     #[test]
@@ -150,7 +178,7 @@ mod tests {
     fn cmd_lines_are_left_intact() {
         let log = "[farm] cmd=/bin/sh -c echo duration_ms=1 timestamp_end=now\n";
 
-        let out = normalize(log, &NormalizeOptions::default());
+        let out = normalize(&t(log), &NormalizeOptions::default());
 
         assert_eq!(out, log);
     }
@@ -175,7 +203,7 @@ mod tests {
                    [farm] exit_code=0 success=true duration_ms=7 timestamp_end=2026-08-03T21:00:00Z\n";
 
         let out = normalize(
-            log,
+            &t(log),
             &NormalizeOptions { only_output: true, ..Default::default() },
         );
 
@@ -193,5 +221,27 @@ mod tests {
         );
 
         assert_eq!(out, log);
+    }
+
+    /// A task line that looks like farm's is kept as it is, marked by a
+    /// note, and stays in `--only-output`.
+    #[test]
+    fn task_lines_imitating_farm_are_not_framing() {
+        let log = t("[farm] stage=test variant=default\n")
+            + "[farm] exit_code=0 success=true duration_ms=1\n"
+            + "[farm:99999999] cmd=evil\n";
+
+        let out = normalize(&log, &NormalizeOptions::default());
+        assert_eq!(
+            out,
+            format!(
+                "[farm] stage=test variant=default\n\
+                 {IMITATION_NOTE}\n[farm] exit_code=0 success=true duration_ms=1\n\
+                 {IMITATION_NOTE}\n[farm:99999999] cmd=evil\n"
+            )
+        );
+
+        let only = normalize(&log, &NormalizeOptions { only_output: true, ..Default::default() });
+        assert_eq!(only, "[farm] exit_code=0 success=true duration_ms=1\n[farm:99999999] cmd=evil\n");
     }
 }

@@ -19,7 +19,14 @@ pub struct Stage {
     pub depends: Vec<String>,        // Dependencies
     /// Short description from the Farmfile `help:` line (display only, not part of the work hash)
     pub help: Option<String>,
+    /// Host pattern from `requires_host:`, checked before the run starts
+    /// (see [`crate::target::check_requires_host`]). Not part of the work hash.
+    pub requires_host: Option<String>,
     pub tasks: Vec<Arc<Box<dyn Task>>>,
+    /// `true` for an `[effect.name]` (farm ADR 0002, see [`crate::effect`]).
+    pub effect: bool,
+    /// The effect's `probe:` command, run before and after its tasks.
+    pub probe: Option<Arc<Box<dyn Task>>>,
 }
 
 impl Stage {
@@ -51,7 +58,10 @@ impl Stage {
             declared_env: HashMap::new(),
             depends: Vec::new(),
             help: None,
+            requires_host: None,
             tasks: Vec::new(),
+            effect: false,
+            probe: None,
         }
     }
 
@@ -64,6 +74,8 @@ impl PartialEq for Stage {
         self.inputs == other.inputs &&
         self.outputs == other.outputs &&
         self.depends == other.depends &&
+        self.effect == other.effect &&
+        self.probe.as_ref().map(|p| p.label()) == other.probe.as_ref().map(|p| p.label()) &&
         // Compare tasks by their count and labels
         self.tasks.len() == other.tasks.len() &&
         self.tasks.iter().zip(other.tasks.iter())

@@ -101,7 +101,7 @@ pub(crate) fn handle_branch_list(long: bool) -> std::result::Result<(), Box<dyn 
                     "{}{} → {}:{} (vcs: {}, invoked: {})",
                     marker,
                     name,
-                    g.target,
+                    g.name,
                     variant_str,
                     vcs_info,
                     g.invoked_at.format("%Y-%m-%d %H:%M")
@@ -123,10 +123,10 @@ pub(crate) fn handle_branch_use(name: String) -> std::result::Result<(), Box<dyn
     use farm::context;
     let workspace = context::find_workspace()?;
 
-    let resolved = context::resolve_context_name(&workspace, &name)
+    let resolved = context::resolve_context_name(&workspace, &name)?
         .ok_or("No git branch detected. '.' requires a git repository.")?;
 
-    let ctx_path = context::ContextPaths::new(&workspace, &resolved);
+    let ctx_path = context::ContextPaths::new(&workspace, &resolved)?;
     if !ctx_path.exists() {
         println!("📁 Creating context: {}", resolved);
         context::create_context(&workspace, &resolved)?;
@@ -165,7 +165,7 @@ pub(crate) fn handle_branch_delete(
     use farm::context;
     let workspace = context::find_workspace()?;
 
-    let resolved = context::resolve_context_name(&workspace, &name)
+    let resolved = context::resolve_context_name(&workspace, &name)?
         .ok_or("No git branch detected. '.' requires a git repository.")?;
     if !yes {
         eprintln!(
@@ -188,7 +188,7 @@ pub(crate) fn handle_branch_show(format: String) -> std::result::Result<(), Box<
     use farm::context;
     let workspace = context::find_workspace()?;
     let name = context::current_context_name(&workspace);
-    let ctx = context::ContextPaths::new(&workspace, &name);
+    let ctx = context::ContextPaths::new(&workspace, &name)?;
 
     match format.as_str() {
         "name" => println!("{}", name),
@@ -214,7 +214,7 @@ pub(crate) fn handle_branch_show(format: String) -> std::result::Result<(), Box<
                 println!("  Directory: {}", ctx.ctx_dir.display());
                 if let Some(goal) = context::read_goal(&ctx)? {
                     let variant_str = goal.variant.as_deref().unwrap_or("");
-                    println!("  Goal:      {}:{}", goal.target, variant_str);
+                    println!("  Goal:      {}:{}", goal.name, variant_str);
                     if let Some(ref vcs) = goal.vcs_hint {
                         println!(
                             "  VCS:       {}:{}",
