@@ -32,7 +32,8 @@ pub(crate) struct Args {
     #[arg(
         long,
         default_value = "default",
-        help = "The variant to use for execution"
+        help = "The variant to use for execution",
+        add = ArgValueCandidates::new(crate::cmd::completion::variant_candidates)
     )]
     pub(crate) variant: String,
 
@@ -77,7 +78,8 @@ pub(crate) struct Args {
     #[arg(
         long,
         default_value = "file",
-        help = "Where to write logs: 'file' (combined, default), 'file-split' (separate stdout/stderr), 'stdout', or 'none'"
+        help = "Where to write logs: 'file' (combined, default), 'file-split' (separate stdout/stderr), 'stdout', or 'none'",
+        add = ArgValueCandidates::new(crate::cmd::completion::log_output_candidates)
     )]
     pub(crate) log_output: String,
 
@@ -156,7 +158,8 @@ pub(crate) struct Args {
     #[arg(
         long,
         global = true,
-        help = "Profile for effects: overrides the Farmfile's branch mapping (fallback: FARM_PROFILE, then [profile.default])"
+        help = "Profile for effects: overrides the Farmfile's branch mapping (fallback: FARM_PROFILE, then [profile.default])",
+        add = ArgValueCandidates::new(crate::cmd::completion::profile_candidates)
     )]
     pub(crate) profile: Option<String>,
 
@@ -204,7 +207,8 @@ pub(crate) enum Commands {
         /// the variant to use on the execution
         #[arg(
             long,
-            help = "The variant to use for execution [default: default]"
+            help = "The variant to use for execution [default: default]",
+            add = ArgValueCandidates::new(crate::cmd::completion::variant_candidates)
         )]
         variant: Option<String>,
 
@@ -232,7 +236,8 @@ pub(crate) enum Commands {
         /// Control where logs are written
         #[arg(
             long,
-            help = "Where to write logs: 'file' (combined, default), 'file-split' (separate stdout/stderr), 'stdout', or 'none'"
+            help = "Where to write logs: 'file' (combined, default), 'file-split' (separate stdout/stderr), 'stdout', or 'none'",
+            add = ArgValueCandidates::new(crate::cmd::completion::log_output_candidates)
         )]
         log_output: Option<String>,
 
@@ -325,7 +330,8 @@ pub(crate) enum Commands {
         /// Filter operations by variant
         #[arg(
             long,
-            help = "Filter operations by variant"
+            help = "Filter operations by variant",
+            add = ArgValueCandidates::new(crate::cmd::completion::variant_candidates)
         )]
         variant: Option<String>,
 
@@ -333,7 +339,8 @@ pub(crate) enum Commands {
         #[arg(
             long,
             default_value = "tree",
-            help = "Output format (tree, list, dot, json, structure)"
+            help = "Output format (tree, list, dot, json, structure)",
+            add = ArgValueCandidates::new(crate::cmd::completion::plan_format_candidates)
         )]
         format: String,
 
@@ -393,7 +400,7 @@ EXAMPLES:
         run: Option<String>,
 
         /// Restrict to one variant. Omit to match any.
-        #[arg(long)]
+        #[arg(long, add = ArgValueCandidates::new(crate::cmd::completion::variant_candidates))]
         variant: Option<String>,
 
         /// List recent runs instead of showing a log

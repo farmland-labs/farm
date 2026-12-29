@@ -21,6 +21,8 @@ use clap::CommandFactory;
 use clap_complete::env::Shells;
 use clap_complete::{CompleteEnv, CompletionCandidate};
 
+use farm::vendor::parse::{Plan, ProfileDecl};
+
 use crate::cli::{resolve_farmfile, Args};
 
 /// Env var that switches `farm` into completion mode (set by the registration script).
@@ -54,17 +56,20 @@ pub(crate) fn handle_completions_command(shell: &str) -> Result<(), Box<dyn std:
     Ok(())
 }
 
-/// Goal and operation names of the Farmfile in the current directory
-/// (`FARM_FARMFILE` respected). Empty if there is none or it does not parse.
+/// The Farmfile in the current directory (`FARM_FARMFILE` respected), `None`
+/// if there is none or it does not parse.
 ///
 /// TODO: honor `-f/--farmfile` from the command line being completed; the
 ///       candidates API only sees the current word.
-pub(crate) fn goal_candidates() -> Vec<CompletionCandidate> {
+fn current_plan() -> Option<Plan> {
     let farmfile = resolve_farmfile(PathBuf::from("Farmfile"), false);
-    let Ok(content) = std::fs::read_to_string(&farmfile) else {
-        return Vec::new();
-    };
-    let Ok(plan) = farm::vendor::parse::parse_plan(&content) else {
+    let content = std::fs::read_to_string(&farmfile).ok()?;
+    farm::vendor::parse::parse_plan(&content).ok()
+}
+
+/// Goal and operation names of the Farmfile. Empty without one.
+pub(crate) fn goal_candidates() -> Vec<CompletionCandidate> {
+    let Some(plan) = current_plan() else {
         return Vec::new();
     };
 
@@ -85,25 +90,109 @@ pub(crate) fn goal_candidates() -> Vec<CompletionCandidate> {
             .display_order(Some(0))
     });
 
-    let operation_candidates = plan.operations.iter().map(|op| {
+    goal_candidates.chain(operations_of(&plan)).collect()
+}
+
+/// Operation names only, for commands that do not take a goal.
+pub(crate) fn operation_candidates() -> Vec<CompletionCandidate> {
+    current_plan().map(|plan| operations_of(&plan).collect()).unwrap_or_default()
+}
+
+fn operations_of(plan: &Plan) -> impl Iterator<Item = CompletionCandidate> + '_ {
+    plan.operations.iter().map(|op| {
         CompletionCandidate::new(&op.label)
             .help(op.help.clone().map(Into::into))
             .tag(Some("operations".into()))
             .display_order(Some(1))
-    });
+    })
+}
 
-    goal_candidates.chain(operation_candidates).collect()
+/// Profiles of the Farmfile, described by the branches that select them.
+pub(crate) fn profile_candidates() -> Vec<CompletionCandidate> {
+    let Some(plan) = current_plan() else {
+        return Vec::new();
+    };
+    plan.profiles
+        .iter()
+        .map(|p| {
+            let help = if !p.branches.is_empty() {
+                Some(format!("branches: {}", p.branches.join(", ")))
+            } else if p.name == ProfileDecl::DEFAULT {
+                Some("fallback profile".to_string())
+            } else {
+                None
+            };
+            CompletionCandidate::new(&p.name).help(help.map(Into::into))
+        })
+        .collect()
+}
+
+/// Variants of the Farmfile's `[variant]` section, plus the built-in `default`.
+pub(crate) fn variant_candidates() -> Vec<CompletionCandidate> {
+    let mut variants = current_plan().map(|plan| plan.variants).unwrap_or_default();
+    if !variants.iter().any(|v| v == "default") {
+        variants.insert(0, "default".to_string());
+    }
+    variants.into_iter().map(CompletionCandidate::new).collect()
+}
+
+/// `--log-output` modes, see [`farm::build_logger::LogMode::from_str`].
+pub(crate) fn log_output_candidates() -> Vec<CompletionCandidate> {
+    described(&[
+        ("file", "one combined log file (default)"),
+        ("file-split", "separate files for stdout and stderr"),
+        ("stdout", "no log files, print to stdout"),
+        ("none", "no logs"),
+    ])
+}
+
+/// `farm plan --format` values.
+pub(crate) fn plan_format_candidates() -> Vec<CompletionCandidate> {
+    described(&[
+        ("tree", "dependency tree (default)"),
+        ("list", "flat list"),
+        ("dot", "Graphviz graph"),
+        ("json", "the plan as JSON"),
+        ("structure", "names only"),
+    ])
+}
+
+/// `farm cache list --format` values.
+pub(crate) fn cache_format_candidates() -> Vec<CompletionCandidate> {
+    described(&[("short", "short operation keys (default)"), ("long", "full operation keys")])
+}
+
+/// `--format` values of the `farm ctx` commands that print a context or run.
+pub(crate) fn ctx_format_candidates() -> Vec<CompletionCandidate> {
+    described(&[("human", "readable text (default)"), ("json", "JSON")])
+}
+
+/// `farm ctx branch show --format` values.
+pub(crate) fn branch_format_candidates() -> Vec<CompletionCandidate> {
+    described(&[("human", "readable text (default)"), ("json", "JSON"), ("name", "the context name only")])
+}
+
+/// `farm ctx env --format` values.
+pub(crate) fn env_format_candidates() -> Vec<CompletionCandidate> {
+    described(&[("export", "POSIX shell exports (default)"), ("fish", "fish syntax"), ("json", "JSON")])
+}
+
+/// Fixed values with a description, kept in the given order.
+fn described(values: &[(&'static str, &'static str)]) -> Vec<CompletionCandidate> {
+    values
+        .iter()
+        .enumerate()
+        .map(|(i, (value, help))| {
+            CompletionCandidate::new(*value).help(Some((*help).into())).display_order(Some(i))
+        })
+        .collect()
 }
 
 /// Target platforms of the Farmfile's `[target]` section, described by how
 /// this host relates to them (native / cross / not on this host). Empty
 /// without a section or a Farmfile.
 pub(crate) fn target_candidates() -> Vec<CompletionCandidate> {
-    let farmfile = resolve_farmfile(PathBuf::from("Farmfile"), false);
-    let Ok(content) = std::fs::read_to_string(&farmfile) else {
-        return Vec::new();
-    };
-    let Ok(plan) = farm::vendor::parse::parse_plan(&content) else {
+    let Some(plan) = current_plan() else {
         return Vec::new();
     };
     let host = farm::vendor::protocol::platform::detect_host().ok();

@@ -3,6 +3,7 @@
 //! `farm ctx branch` subcommands.
 
 use clap::Subcommand;
+use clap_complete::ArgValueCandidates;
 
 /// Commands for managing branch contexts (per-branch `.farm/ctx/{name}/`).
 /// A branch context survives across builds; new builds create per-build
@@ -29,7 +30,7 @@ pub(crate) enum CtxBranchCommands {
     /// Show the current branch context (alias of `farm ctx show`).
     Show {
         /// Output format: name, json, human (default)
-        #[arg(long, short = 'f', default_value = "human")]
+        #[arg(long, short = 'f', default_value = "human", add = ArgValueCandidates::new(crate::cmd::completion::branch_format_candidates))]
         format: String,
     },
 
