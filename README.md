@@ -829,7 +829,9 @@ for input gets EOF and fails fast rather than hanging.
 Goals and operations complete from the Farmfile in the current directory, with
 their `help:` text as description (zsh, fish, powershell). The script calls back
 into `farm` on every <kbd>Tab</kbd>, so it stays current with the Farmfile and
-the installed version:
+the installed version. Option values complete too, e.g. `--profile`, `--variant`
+and `--target` from the Farmfile, and the choices of `--log-output` and
+`--format`:
 
 ```bash
 echo 'source <(farm completions bash)' >> ~/.bashrc

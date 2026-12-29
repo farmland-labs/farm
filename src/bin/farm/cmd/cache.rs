@@ -3,13 +3,14 @@
 //! `farm cache` subcommands.
 
 use clap::Subcommand;
+use clap_complete::ArgValueCandidates;
 
 #[derive(Subcommand, Clone)]
 pub(crate) enum CacheCommands {
     /// List all cached operations
     List {
         /// Output format: short (default) or long (full operation keys)
-        #[arg(long, default_value = "short")]
+        #[arg(long, default_value = "short", add = ArgValueCandidates::new(crate::cmd::completion::cache_format_candidates))]
         format: String,
     },
     
@@ -36,13 +37,14 @@ pub(crate) enum CacheCommands {
         key: Option<String>,
         
         /// Remove by operation name (format: OP or OP:VARIANT)
-        #[arg(long)]
+        #[arg(long, add = ArgValueCandidates::new(crate::cmd::completion::operation_candidates))]
         operation: Option<String>,
     },
     
     /// Check input/output declarations between dependent operations
     Check {
         /// Operations to check in dependency order (e.g., config build test)
+        #[arg(add = ArgValueCandidates::new(crate::cmd::completion::operation_candidates))]
         operations: Vec<String>,
     },
 }

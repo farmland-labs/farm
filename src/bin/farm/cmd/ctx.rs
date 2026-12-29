@@ -3,6 +3,7 @@
 //! `farm ctx` / `farm ctx run` subcommands.
 
 use clap::Subcommand;
+use clap_complete::ArgValueCandidates;
 use std::path::PathBuf;
 
 use crate::cmd::branch::{
@@ -38,7 +39,7 @@ pub(crate) enum CtxCommands {
         workspace: Option<PathBuf>,
 
         /// Output format: human (default), json
-        #[arg(long, short = 'f', default_value = "human")]
+        #[arg(long, short = 'f', default_value = "human", add = ArgValueCandidates::new(crate::cmd::completion::ctx_format_candidates))]
         format: String,
     },
 
@@ -56,7 +57,7 @@ pub(crate) enum CtxCommands {
         name: Option<String>,
         
         /// Output format: export (default), json, fish
-        #[arg(long, short = 'f', default_value = "export")]
+        #[arg(long, short = 'f', default_value = "export", add = ArgValueCandidates::new(crate::cmd::completion::env_format_candidates))]
         format: String,
     },
     
@@ -109,7 +110,7 @@ EXAMPLES:
         workspace: Option<PathBuf>,
 
         /// Output format: human (default), json
-        #[arg(long, short = 'f', default_value = "human")]
+        #[arg(long, short = 'f', default_value = "human", add = ArgValueCandidates::new(crate::cmd::completion::ctx_format_candidates))]
         format: String,
     },
 
@@ -128,7 +129,7 @@ EXAMPLES:
         workspace: Option<PathBuf>,
         
         /// Output format: human (default), json
-        #[arg(long, short = 'f', default_value = "human")]
+        #[arg(long, short = 'f', default_value = "human", add = ArgValueCandidates::new(crate::cmd::completion::ctx_format_candidates))]
         format: String,
     },
     
