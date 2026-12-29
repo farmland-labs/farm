@@ -1,0 +1,15 @@
+version: 2
+
+
+[goal]
+build
+test
+
+
+[.build]
+work: echo build
+
+
+[.test]
+after: build
+work: echo test

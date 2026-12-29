@@ -1,0 +1,92 @@
+// Farmfile, created by `farm init` (farm {{farm_version}}).
+//
+// Check it with `farm plan`, run a goal with `farm run <goal>`, e.g.
+// `farm run test` (runs `build` first) or `farm run deploy`. The full
+// format is in the farm README, section "Farmfile Format". Comments
+// (`//`, `#`) are whole-line only.
+version: 2
+
+
+// The goals: what `farm run <goal>` accepts. A bare name exports the
+// operation of the same name; `name: operation` maps to another one.
+// Build agents run goals only; every other operation is internal.
+[goal]
+build
+test
+deploy
+clean
+
+
+// Variants: `farm run build --variant release`. Operations see the
+// choice as $FARM_VARIANT.
+[variant]
+debug
+release
+
+
+// An operation: what to run (`work:`) and what must run first
+// (`after:`). `[.build]` is short for `[operation.build]`.
+[.build]
+help: Build the project
+work: echo built > build.out
+output: build.out
+// Caching: with `input:`, farm hashes the matching files and skips the
+// operation when they did not change since its last successful run.
+// Without `input:` it always runs. List every file that affects the
+// result, lock files included: a missing one gives a stale cache hit.
+// `output:` lists what it produces; a deleted or changed output makes
+// the operation run again.
+//input:
+//    src/**
+//    !src/generated/
+
+
+[.test]
+help: Run the tests
+after: build
+work: echo test
+
+
+[.clean]
+help: Remove build results
+work: echo clean
+
+
+// A `work:` with nothing after it takes the indented lines below as one
+// script (`sh -e`: `cd` carries over, the first failing line fails it):
+//
+//[.package]
+//after: build
+//work:
+//    mkdir -p dist
+//    tar -czf dist/app.tar.gz build.out
+
+
+// Effects change the world outside the workspace (deploy, publish).
+// They are never cached. `input:` is the effect's key: deploying other
+// inputs is a new deploy. An effect is skipped when it is done: this
+// workspace ran it for the same key before, or its probe says so.
+//
+// The probe asks the real system "is this already deployed?": exit 0
+// yes, 1 no, anything else fails the run. It must only read. With a
+// probe farm deploys only when the answer is no, asks again afterwards
+// and fails the effect if it is still no. It is also the only way a
+// deploy done elsewhere (another machine, by hand) counts as done.
+//
+// Here `deployed.out` stands in for the real target.
+[effect.deploy]
+help: Deploy the build
+after: test
+input: build.out
+work: {{deploy_work}}
+probe: {{deploy_probe}}
+
+
+// Profiles give effects their settings per branch. farm never stores
+// secrets: `secret:` names env vars the caller must set.
+//
+//[profile.staging]
+//branches: main
+//env:
+//    DEPLOY_URL=https://staging.example.com
+//secret: DEPLOY_TOKEN

@@ -10,6 +10,7 @@ pub(crate) mod ctx;
 pub(crate) mod execute;
 pub(crate) mod farmfile;
 pub(crate) mod goal;
+pub(crate) mod init;
 pub(crate) mod log;
 pub(crate) mod plan;
 pub(crate) mod replay;
