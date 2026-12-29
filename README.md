@@ -100,53 +100,29 @@ cargo install --path .
 
 ## Usage
 
+### Start a project
+
+`farm init` writes an example `Farmfile` and adds `.farm/` to
+`.gitignore` next to it. The example has the goals `build`, `test`,
+`deploy` and `clean`; `deploy` is an [effect](#effects) with a probe (a
+stand-in that copies the build to `deployed.out`), and the comments explain
+caching, effects, probes and profiles. It never overwrites an existing
+Farmfile.
+
 ```bash
-# Show the parsed default Farmfile (no subcommand defaults to `plan`)
-farm
-
-# Run a goal (and its dependencies)
-farm run build
-
-# Run an internal operation directly (warns: it is not exported as a goal)
-farm run build_app
-
-# Accept goals only, as build agents do (an operation name fails)
-farm run --goals-only build
-
-# Run with a specific variant
-farm run build --variant debug
-
-# Build for another target platform (listed in the Farmfile's [target] section)
-farm run build --target linux-x86_64-musl
-
-# Which targets does the Farmfile declare, and which can this machine build?
-farm targets
-
-# Use a specific Farmfile
-farm run build -f Farmfile.dev
-
-# Run only the goal, skipping dependencies
-farm run build --only
-
-# Run with verbose (debug) logging
-farm run build --verbose
-
-# View the build plan: each goal with what it runs first, and cache flags
-# (`io` = cached, `i-` = runs when inputs change, otherwise always runs,
-# `e`/`ep` = effect, without/with probe)
-farm plan
-
-# View plan in DOT format for visualization
-farm plan --format dot | dot -Tpng > plan.png
-
-# Get the latest log
-farm log
-
-# List the logs currently saved
-farm log -l
+farm init              # annotated example
+farm init --minimal    # just the starting template, no comments
+farm init --stdout     # print the example, write nothing
+farm init -f Farmfile.ci
 ```
 
-## Farmfile Format
+The example always matches the format of the installed farm version, so it
+doubles as a syntax reference: `farm init --stdout` in an existing project
+shows the current form. farm does not scan projects; for an existing
+Makefile or `package.json`, write operations that call it
+(`work: make test`, `work: npm run build`).
+
+### Farmfile Format
 
 A Farmfile starts with `version: 1` (`version: 2` when it declares
 [profiles](#profiles)) and is composed of sections. Operations
@@ -216,6 +192,54 @@ Section reference:
 | `[cache]` | Global cache config (see [`[cache]` Configuration Section](#cache-configuration-section)) |
 | `[profile.<name>]` | Settings and secrets effects run with: `branches:`, `env:`, `secret:` (see [Profiles](#profiles); needs `version: 2`) |
 | `[.<name>]` / `[operation.<name>]` | An operation: `work:`, `after:`, `help:`, `input:`, `output:`, `env:`, `variant:`, `requires_host:` (see [Operations](#operations)) |
+
+### Commands
+
+```bash
+# Show the parsed default Farmfile (no subcommand defaults to `plan`)
+farm
+
+# Run a goal (and its dependencies)
+farm run build
+
+# Run an internal operation directly (warns: it is not exported as a goal)
+farm run build_app
+
+# Accept goals only, as build agents do (an operation name fails)
+farm run --goals-only build
+
+# Run with a specific variant
+farm run build --variant debug
+
+# Build for another target platform (listed in the Farmfile's [target] section)
+farm run build --target linux-x86_64-musl
+
+# Which targets does the Farmfile declare, and which can this machine build?
+farm targets
+
+# Use a specific Farmfile
+farm run build -f Farmfile.dev
+
+# Run only the goal, skipping dependencies
+farm run build --only
+
+# Run with verbose (debug) logging
+farm run build --verbose
+
+# View the build plan: each goal with what it runs first, and cache flags
+# (`io` = cached, `i-` = runs when inputs change, otherwise always runs,
+# `e`/`ep` = effect, without/with probe)
+farm plan
+
+# View plan in DOT format for visualization
+farm plan --format dot | dot -Tpng > plan.png
+
+# Get the latest log
+farm log
+
+# List the logs currently saved
+farm log -l
+```
 
 ### <a id="operations"></a>Operations
 
@@ -786,6 +810,7 @@ for input gets EOF and fails fast rather than hanging.
 | `farm plan` | Display the execution plan |
 | `farm plan --format dot` | Output plan in DOT graph format |
 | `farm plan --format structure` | Names only, as JSON, for tools (see below) |
+| `farm init` | Write an example Farmfile and ignore `.farm/` in git (`--minimal`, `--stdout`) |
 | `farm targets` | List the Farmfile's targets and which of them this host can build |
 | `farm ctx` | Manage contexts (build-state isolation) — see [Contexts](#contexts) |
 | `farm log [goal]` | Show, list or diff the logs of previous runs |

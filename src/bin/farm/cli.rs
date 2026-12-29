@@ -445,6 +445,27 @@ EXAMPLES:
         command: Option<CacheCommands>,
     },
     
+    /// Start a project: write an example Farmfile and ignore `.farm/` in git
+    Init {
+        /// Where to write the Farmfile
+        // No default here: an unset value falls back to the one given
+        // before the subcommand (`farm -f X init`), see `pick_farmfile`.
+        #[arg(
+            long,
+            short = 'f',
+            help = "Path of the Farmfile to create [default: Farmfile] (env: FARM_FARMFILE)"
+        )]
+        farmfile: Option<PathBuf>,
+
+        /// Only the starting template, without the explanations
+        #[arg(long)]
+        minimal: bool,
+
+        /// Print the Farmfile instead of writing anything
+        #[arg(long)]
+        stdout: bool,
+    },
+
     /// List the Farmfile's targets and which of them this host can build
     Targets {
         /// Farmfile describing the operations and dependencies
@@ -477,7 +498,7 @@ Setup (completions stay current: the script calls back into farm on <TAB>):
 
 
 /// Options given before the subcommand, e.g. `farm -f Farmfile.test run
-/// deploy`. They apply to `run`, `plan` and `targets` unless the
+/// deploy`. They apply to `run`, `plan`, `targets` and `init` unless the
 /// subcommand repeats them (`farm run -f X deploy`), which wins.
 ///
 /// Only values typed on the command line count; the top-level defaults

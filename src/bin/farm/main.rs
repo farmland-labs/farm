@@ -232,6 +232,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some(Commands::Completions { shell }) => {
             crate::cmd::completion::handle_completions_command(&shell)
         }
+        Some(Commands::Init { farmfile, minimal, stdout }) => {
+            let farmfile = pick_farmfile(farmfile, top.farmfile);
+            crate::cmd::init::handle_init_command(farmfile, minimal, stdout)
+        }
         Some(Commands::Targets { farmfile }) => {
             let farmfile = pick_farmfile(farmfile, top.farmfile);
             crate::cmd::targets::handle_targets_command(farmfile)
