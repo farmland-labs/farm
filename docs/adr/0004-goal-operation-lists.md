@@ -1,6 +1,6 @@
 # ADR 0004 — Goals That Run Several Operations
 
-- **Status:** Draft
+- **Status:** Accepted (see Rollout)
 - **Date:** 2026-12-31
 - **Deciders:** haai
 
@@ -201,6 +201,8 @@ An effect listed twice through one goal runs once and is not shared.
   dependency graph beside `after:`.
 - **Continuing after a failure**, or marking an entry optional.
 - **`farm run a b`**, several goals in one run.
+- **`help:` on a goal.** A goal only points to its operations; their
+  `help:` texts explain the steps.
 - **Lists over several lines.** Can be added like `input:` if lists get
   long.
 
@@ -270,8 +272,3 @@ run a same-named operation instead (§1).
 
 Step 1 comes first because it is useful on its own and lists depend on
 it.
-
-## Open questions
-
-- Should a goal be able to have a `help:` text? With one operation,
-  `farm plan` shows that operation's text; a list has none.
