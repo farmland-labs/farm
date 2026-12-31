@@ -142,8 +142,8 @@ fn a_cache_hit_shows_the_time_it_saved() {
     assert!(run_line.contains(" saved="), "{stdout}");
     let row = row(&stdout, "slow");
     let columns: Vec<&str> = row.split_whitespace().collect();
-    assert_eq!(columns[2], "unchanged", "{stdout}");
-    assert_ne!(columns[4], "-", "{stdout}");
+    assert_eq!(columns[2..4], ["i-", "unchanged"], "{stdout}");
+    assert_ne!(columns[5], "-", "{stdout}");
 }
 
 #[test]
@@ -175,4 +175,20 @@ fn a_check_slower_than_the_work_is_a_loss() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains(" saved=-0."), "{stdout}");
     assert!(row(&stdout, "quick").contains(" -0."), "{stdout}");
+}
+
+/// Declared but matching nothing: flags without a key, unlike an operation
+/// that declares no `input:`.
+#[test]
+fn flags_tell_why_there_is_no_key() {
+    let dir = project();
+    let farmfile = "version: 2\n\n[goal]\nall: all\n\n[.typo]\ninput: srcc/*.txt\nwork: true\n\n[.all]\nafter: typo\nwork: true\n";
+    fs::write(dir.path().join("Farmfile"), farmfile).unwrap();
+    let out = run(&dir, "all");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for (name, flags) in [("typo", "i-"), ("all", "--")] {
+        let row = row(&stdout, name);
+        let columns: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!((columns[2], columns.last()), (flags, Some(&"-")), "{stdout}");
+    }
 }

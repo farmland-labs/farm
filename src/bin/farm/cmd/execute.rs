@@ -167,7 +167,7 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
             if let Some(saved) = crate::cmd::summary::total_saved(&result) {
                 took.push_str(&format!(" saved={}", farm::duration::signed(saved)));
             }
-            let has_outputs = |label: &str| plan.stages.iter().any(|s| s.label == label && !s.outputs.is_empty());
+            let flags = |label: &str| plan.stages.iter().find(|s| s.label == label).map_or("", |s| s.flags());
             let goal_info = if requested_goal == goal { goal.clone() } else { format!("{requested_goal} (operation {goal})") };
             let mut lines = vec![format!(
                 "   Farmfile: {}  Goal: {}  Variant: {}  Target: {}{}",
@@ -177,7 +177,7 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
                 target_info,
                 if args.no_cache { "  Cache: disabled" } else { "" },
             )];
-            let table = crate::cmd::summary::table(&result, has_outputs);
+            let table = crate::cmd::summary::table(&result, flags);
             if !table.is_empty() {
                 lines.extend(table);
             }

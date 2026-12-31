@@ -1211,10 +1211,10 @@ that shows it:
 ```
 ✅ Run: completed: duration=12.275s saved=2m 59s
    Farmfile: Farmfile  Goal: test (operation test_workspace)  Variant: default  Target: linux-aarch64
-      OPERATION        STATUS        TIME    SAVED  KEY
-   ⏭  setup_env        unchanged   0.155s  -0.149s  f967cb88313f
-   ⚡ build_workspace  cached     12.100s   2m 59s  997eb37d9f82
-   ✓  test_workspace   ran         0.020s        -  -
+      OPERATION        FLAGS  STATUS        TIME    SAVED  KEY
+   ⏭  setup_env        i-     unchanged   0.155s  -0.149s  f967cb88313f
+   ⚡ build_workspace  io     cached     12.100s   2m 59s  997eb37d9f82
+   ✓  test_workspace   --     ran         0.020s        -  -
 ```
 
 `SAVED` is the time the operation's work took when it last ran, minus the time
@@ -1241,6 +1241,20 @@ of this check:
 
 A small loss that comes and goes is just timing noise; look for operations that
 lose time on every hit.
+
+`FLAGS` shows what the operation declares, as in `farm plan`, and so why it has
+a cache `KEY` or not:
+
+| `FLAGS` | Declared | `KEY` |
+|---|---|---|
+| `io` | `input:` and `output:` | Yes. If it is `-`, the `input:` patterns matched no files: check them for typos. |
+| `i-` | `input:` only | Same as `io`. |
+| `-o` | `output:` only | Never: without `input:` the operation always runs. Often a forgotten `input:`. |
+| `--` | neither | Never: the operation always runs. |
+| `e` / `ep` | an [effect](#effects), without / with a probe | Never: effects are not cached. |
+
+`KEY` is also `-` when the operation was not run, or failed before the key was
+known; `STATUS` says so.
 
 ### Cache Storage
 
