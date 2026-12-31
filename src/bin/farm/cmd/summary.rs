@@ -1,0 +1,131 @@
+//! SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The table of operations at the end of `farm run`.
+
+use farm::duration;
+use farm::effect::EffectResult;
+use farm::engine::{ExecutionResult, StageResult};
+
+/// Symbol (padded to two columns: ⚡ is a wide character, the others are
+/// not) and word for what happened to an operation.
+fn status(result: &StageResult, has_outputs: bool, cancelled: bool) -> (&'static str, &'static str) {
+    match result.effect {
+        Some(EffectResult::Refused) => return ("✗ ", "refused"),
+        Some(EffectResult::SatisfiedByRecord | EffectResult::SatisfiedByProbe) => return ("⏭ ", "already done"),
+        Some(EffectResult::Ran) | None => {}
+    }
+    match (result.success, result.cache_hit) {
+        (false, _) if cancelled => ("⊘ ", "cancelled"),
+        (false, _) => ("✗ ", "failed"),
+        (true, false) => ("✓ ", "ran"),
+        // A hit verified the outputs; without any, only the inputs count.
+        (true, true) if has_outputs => ("⚡", "cached"),
+        (true, true) => ("⏭ ", "unchanged"),
+    }
+}
+
+/// Every operation of the run in execution order, one aligned row each,
+/// including those that never started. `has_outputs` tells whether an
+/// operation declares `output:`.
+pub(crate) fn table(run: &ExecutionResult, has_outputs: impl Fn(&str) -> bool) -> Vec<String> {
+    let none = || "-".to_string();
+    let started = run.executed_stages.iter().map(|r| {
+        let (symbol, word) = status(r, has_outputs(&r.stage_label), run.cancelled.is_some());
+        let saved = r.saved_ms.map_or_else(none, duration::human);
+        let key = r.cache_key.as_deref().unwrap_or("-");
+        (symbol, r.stage_label.as_str(), word, duration::human(r.duration_ms), saved, key)
+    });
+    let not_run = run.not_run.iter().map(|label| ("○ ", label.as_str(), "not run", none(), none(), "-"));
+    let rows: Vec<_> = started.chain(not_run).collect();
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let width = |title: &str, cells: &dyn Fn(usize) -> usize| (0..rows.len()).map(cells).fold(title.len(), usize::max);
+    let name = width("OPERATION", &|i| rows[i].1.len());
+    let word = width("STATUS", &|i| rows[i].2.len());
+    let time = width("TIME", &|i| rows[i].3.len());
+    let saved = width("SAVED", &|i| rows[i].4.len());
+
+    let mut lines =
+        vec![format!("      {:name$}  {:word$}  {:>time$}  {:>saved$}  KEY", "OPERATION", "STATUS", "TIME", "SAVED")];
+    lines.extend(rows.iter().map(|(symbol, label, status, took, gain, key)| {
+        format!("   {symbol} {label:name$}  {status:word$}  {took:>time$}  {gain:>saved$}  {key}")
+    }));
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(label: &str, ms: u64, key: Option<&str>, saved_ms: Option<u64>, hit: bool, success: bool) -> StageResult {
+        StageResult {
+            stage_label: label.into(),
+            variant: "default".into(),
+            success,
+            duration_ms: ms,
+            task_results: vec![],
+            cache_key: key.map(Into::into),
+            cache_hit: hit,
+            saved_ms,
+            work_hash: String::new(),
+            effect: None,
+        }
+    }
+
+    fn run(executed_stages: Vec<StageResult>, not_run: &[&str]) -> ExecutionResult {
+        ExecutionResult {
+            success: not_run.is_empty(),
+            cancelled: None,
+            executed_stages,
+            not_run: not_run.iter().map(|s| s.to_string()).collect(),
+            total_duration_ms: 0,
+        }
+    }
+
+    #[test]
+    fn columns_line_up_and_cover_the_whole_run() {
+        let results = vec![
+            result("setup_env", 155, Some("f967cb88313f"), None, true, true),
+            result("build_workspace", 44_247, Some("997eb37d9f82"), Some(192_000), true, true),
+            result("lint", 125_000, None, None, false, true),
+            result("test", 7, None, None, false, false),
+        ];
+        assert_eq!(
+            table(&run(results, &["package"]), |label| label == "build_workspace"),
+            [
+                "      OPERATION        STATUS        TIME   SAVED  KEY",
+                "   ⏭  setup_env        unchanged   0.155s       -  f967cb88313f",
+                "   ⚡ build_workspace  cached     44.247s  3m 12s  997eb37d9f82",
+                "   ✓  lint             ran         2m 05s       -  -",
+                "   ✗  test             failed      0.007s       -  -",
+                "   ○  package          not run          -       -  -",
+            ]
+        );
+    }
+
+    #[test]
+    fn effects_say_what_happened() {
+        let mut done = result("deploy", 3, None, None, false, true);
+        done.effect = Some(EffectResult::SatisfiedByRecord);
+        assert_eq!(status(&done, false, false).1, "already done");
+        done.effect = Some(EffectResult::Ran);
+        assert_eq!(status(&done, false, false).1, "ran");
+        done.effect = Some(EffectResult::Refused);
+        done.success = false;
+        assert_eq!(status(&done, false, false).1, "refused");
+    }
+
+    #[test]
+    fn the_operation_a_signal_stopped_is_cancelled() {
+        let stopped = result("build", 3, None, None, false, false);
+        assert_eq!(status(&stopped, false, true).1, "cancelled");
+        let done = result("setup", 3, None, None, false, true);
+        assert_eq!(status(&done, false, true).1, "ran");
+    }
+
+    #[test]
+    fn nothing_ran_prints_nothing() {
+        assert!(table(&run(vec![], &[]), |_| false).is_empty());
+    }
+}

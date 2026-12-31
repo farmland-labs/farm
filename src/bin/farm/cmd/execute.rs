@@ -59,9 +59,9 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
         None => {
             // No goal specified - this is an identity/no-op operation
             info!("No goal specified, performing identity operation");
-            farm::outln!("✅ Farm operation completed successfully!");
+            farm::outln!("✅ Run: nothing to do: no goal given");
             farm::outln!("   Farmfile: {}", args.farmfile.display());
-            farm::outln!("   Goal: (none)  Variant: {}  Duration: 0ms", variant);
+            farm::outln!("   Goal: (none)  Variant: {}", variant);
             farm::outln!("   Farmfile validated successfully with {} operations available", plan.stages.len());
             farm::outln!("   Available operations:");
             for stage in &plan.stages {
@@ -88,6 +88,7 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
     if resolved_goal != goal {
         info!("Resolved goal '{}' to operation '{}'", goal, resolved_goal);
     }
+    let requested_goal = goal;
     let goal = resolved_goal;
 
     // Target platform: checked against the grammar, the `[target]` section
@@ -148,6 +149,7 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
         farm::effect::EffectPolicy::Default
     };
     let opts = farm::engine::RunOptions {
+        goal_name: Some(&requested_goal),
         silent: args.silent,
         log_output: &args.log_output,
         skip_deps: args.only,
@@ -161,51 +163,38 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
     };
     match executor.execute_plan(&plan, &goal, &variant, &platform, &opts) {
         Ok(result) => {
+            let mut took = farm::duration::human(result.total_duration_ms);
+            let saved: u64 = result.executed_stages.iter().filter_map(|s| s.saved_ms).sum();
+            if saved > 0 {
+                took.push_str(&format!(" saved={}", farm::duration::human(saved)));
+            }
+            let has_outputs = |label: &str| plan.stages.iter().any(|s| s.label == label && !s.outputs.is_empty());
+            let goal_info = if requested_goal == goal { goal.clone() } else { format!("{requested_goal} (operation {goal})") };
+            let mut lines = vec![format!(
+                "   Farmfile: {}  Goal: {}  Variant: {}  Target: {}{}",
+                args.farmfile.display(),
+                goal_info,
+                variant,
+                target_info,
+                if args.no_cache { "  Cache: disabled" } else { "" },
+            )];
+            let table = crate::cmd::summary::table(&result, has_outputs);
+            if !table.is_empty() {
+                lines.extend(table);
+            }
+            let details = lines.join("\n");
             if let Some(sig) = result.cancelled {
-                farm::errln!("⊘ Farm operation cancelled ({})", farm::lifecycle::signal_name(sig));
-                farm::errln!("   Duration: {}ms", result.total_duration_ms);
+                farm::errln!("⊘ Run: cancelled: signal={} duration={}\n{}", farm::lifecycle::signal_name(sig), took, details);
                 std::process::exit(farm::lifecycle::exit_code(sig));
             }
-            if result.success {
-                farm::outln!("✅ Farm operation completed successfully!");
-                farm::outln!("   Farmfile: {}  Goal: {}  Variant: {}  Target: {}", args.farmfile.display(), goal, variant, target_info);
-                farm::outln!("   Executed operations in {}ms", result.total_duration_ms);
-                for stage_result in &result.executed_stages {
-                    let key_info = stage_result.cache_key.as_ref()
-                        .map(|k| {
-                            if args.no_cache {
-                                format!(" key={} (cache disabled)", k)
-                            } else {
-                                format!(" key={}", k)
-                            }
-                        })
-                        .unwrap_or_default();
-                    use farm::effect::EffectResult;
-                    let status = if stage_result.cache_hit {
-                        "⚡"
-                    } else if matches!(stage_result.effect, Some(EffectResult::SatisfiedByRecord | EffectResult::SatisfiedByProbe)) {
-                        "⏭ (effect already done)"
-                    } else if stage_result.success {
-                        "✓"
-                    } else {
-                        "✗"
-                    };
-                    farm::outln!("    - {} ({}): {} {}ms{}", 
-                             stage_result.stage_label,
-                             stage_result.variant,
-                             status,
-                             stage_result.duration_ms,
-                             key_info);
-                }
-            } else {
-                farm::errln!("❌ Farm operation failed");
-                farm::errln!("   Farmfile: {}", args.farmfile.display());
-                farm::errln!("   Duration: {}ms", result.total_duration_ms);
+            if !result.success {
+                farm::errln!("❌ Run: failed: duration={}\n{}", took, details);
                 std::process::exit(1);
             }
+            farm::outln!("✅ Run: completed: duration={}\n{}", took, details);
         }
         Err(e) => {
-            farm::errln!("❌ Farm operation failed: {}", e);
+            farm::errln!("❌ Run: failed: {}", e);
             std::process::exit(1);
         }
     }

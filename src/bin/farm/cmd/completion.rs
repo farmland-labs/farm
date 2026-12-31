@@ -228,7 +228,7 @@ pub(crate) fn run_candidates() -> Vec<CompletionCandidate> {
             let value = if unique { short } else { run.build_id.as_str() };
             let help = format!(
                 "{} {} {} {}",
-                run.goal().unwrap_or("?"),
+                run.requested().unwrap_or("?"),
                 crate::cmd::log::status_word(run),
                 crate::cmd::log::started_local(run),
                 crate::cmd::log::duration(run),

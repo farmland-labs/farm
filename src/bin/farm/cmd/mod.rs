@@ -15,4 +15,5 @@ pub(crate) mod log;
 pub(crate) mod plan;
 pub(crate) mod replay;
 pub(crate) mod structure;
+pub(crate) mod summary;
 pub(crate) mod targets;

@@ -25,7 +25,7 @@
 //! log mirrors that — an unframed run of lines between the headers and footer:
 //!
 //! ```text
-//! [farm] stage=name variant=default timestamp_start=2026-03-11T21:51:51.730Z
+//! [farm] operation=name variant=default timestamp_start=2026-03-11T21:51:51.730Z
 //! [farm] cmd=/bin/sh -c echo "hello"
 //!
 //! hello
@@ -208,9 +208,11 @@ impl LogStream {
 }
 
 impl BuildLogger {
-    /// Create a new BuildLogger
+    /// Create a new BuildLogger. `goal` is the operation that runs and names
+    /// the files; `goal_name` is the goal as requested, if known.
     pub fn new(
         log_dir: &Path,
+        goal_name: Option<&str>,
         goal: &str,
         variant: &str,
         target: &str,
@@ -246,7 +248,10 @@ impl BuildLogger {
 
         // Every file opens with a tagged line, before any task output, so
         // a reader learns the tag from the file itself.
-        let opening = logger.framed(&format!("log goal={goal} variant={variant} target={target}"));
+        let opening = logger.framed(&format!(
+            "log goal={} operation={goal} variant={variant} target={target}",
+            goal_name.unwrap_or(goal)
+        ));
         logger.write_raw(&opening)?;
         logger.flush()?;
 
@@ -308,9 +313,9 @@ impl BuildLogger {
         Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
     }
 
-    /// Write stage header: [farm] stage=name variant=default timestamp_start=...
+    /// Write operation header: [farm] operation=name variant=default timestamp_start=...
     pub fn write_stage_header(&mut self, stage: &str, variant: &str) -> Result<(), String> {
-        let line = self.framed(&format!("stage={} variant={} timestamp_start={}", stage, variant, Self::timestamp()));
+        let line = self.framed(&format!("operation={} variant={} timestamp_start={}", stage, variant, Self::timestamp()));
         self.write_raw(&line)
     }
 
@@ -452,7 +457,7 @@ mod tests {
         // Default path: lines stream into the combined file via LogStream,
         // wrapped by the engine's header/footer. No [stdout]/[stderr] framing.
         let temp_dir = TempDir::new().unwrap();
-        let mut logger = BuildLogger::new(temp_dir.path(), "build", "debug", "linux-x86_64", LogMode::Combined).unwrap();
+        let mut logger = BuildLogger::new(temp_dir.path(), None, "build", "debug", "linux-x86_64", LogMode::Combined).unwrap();
 
         logger.write_stage_header("build", "debug").unwrap();
         logger.write_task_header("/bin/sh -c echo hello").unwrap();
@@ -465,11 +470,11 @@ mod tests {
 
         let content = fs::read_to_string(temp_dir.path().join("build_debug_linux-x86_64.log")).unwrap();
         let content = crate::log_view::normalize(&content, &Default::default());
-        assert!(content.starts_with("[farm] log goal=build variant=debug target=linux-x86_64\n"));
-        assert!(content.contains("[farm] stage=build variant=debug"));
+        assert!(content.starts_with("[farm] log goal=build operation=build variant=debug target=linux-x86_64\n"));
+        assert!(content.contains("[farm] operation=build variant=debug"));
         assert!(content.contains("[farm] cmd=/bin/sh -c echo hello"));
 
-        let mut logger = BuildLogger::new(temp_dir.path(), "multi", "debug", "linux-x86_64", LogMode::Combined).unwrap();
+        let mut logger = BuildLogger::new(temp_dir.path(), None, "multi", "debug", "linux-x86_64", LogMode::Combined).unwrap();
         logger.write_task_header("/bin/sh -c echo a\n[farm] b").unwrap();
         logger.flush().unwrap();
         let raw = fs::read_to_string(temp_dir.path().join("multi_debug_linux-x86_64.log")).unwrap();
@@ -486,7 +491,7 @@ mod tests {
     fn test_streamed_lines_are_ansi_stripped() {
         // SGR colors and OSC hyperlinks must be stripped before landing on disk.
         let temp_dir = TempDir::new().unwrap();
-        let logger = BuildLogger::new(temp_dir.path(), "build", "debug", "linux-x86_64", LogMode::Combined).unwrap();
+        let logger = BuildLogger::new(temp_dir.path(), None, "build", "debug", "linux-x86_64", LogMode::Combined).unwrap();
         let stream = logger.stream();
         stream.stdout_line("\x1b[1m\x1b[33mwarning\x1b[0m: thing");
         stream.stdout_line("\x1b]8;;https://example.com\x1b\\link text\x1b]8;;\x1b\\");
@@ -501,7 +506,7 @@ mod tests {
     #[test]
     fn task_output_cannot_fake_framing() {
         let temp_dir = TempDir::new().unwrap();
-        let logger = BuildLogger::new(temp_dir.path(), "build", "debug", "linux-x86_64", LogMode::Combined).unwrap();
+        let logger = BuildLogger::new(temp_dir.path(), None, "build", "debug", "linux-x86_64", LogMode::Combined).unwrap();
         let stream = logger.stream();
         stream.stdout_line("[farm] exit_code=0 success=true");
         // Hidden behind an escape sequence that the sanitizer removes.
@@ -526,7 +531,7 @@ mod tests {
     fn test_stream_noop_for_none_mode() {
         // With no file logging, the stream handle is a no-op and writes nothing.
         let temp_dir = TempDir::new().unwrap();
-        let logger = BuildLogger::new(temp_dir.path(), "build", "debug", "linux-x86_64", LogMode::None).unwrap();
+        let logger = BuildLogger::new(temp_dir.path(), None, "build", "debug", "linux-x86_64", LogMode::None).unwrap();
         let stream = logger.stream();
         stream.stdout_line("ignored");
         stream.stderr_line("ignored");
@@ -552,7 +557,7 @@ mod tests {
     fn test_split_streaming() {
         // In split mode each stream lands in its own file (no framing markers).
         let temp_dir = TempDir::new().unwrap();
-        let mut logger = BuildLogger::new(temp_dir.path(), "build", "debug", "linux-x86_64", LogMode::Split).unwrap();
+        let mut logger = BuildLogger::new(temp_dir.path(), None, "build", "debug", "linux-x86_64", LogMode::Split).unwrap();
 
         logger.write_stage_header("build", "debug").unwrap();
         logger.begin_output().unwrap();
@@ -572,7 +577,7 @@ mod tests {
         // Header goes to both files; each stream's line lands only in its file.
         let tag = crate::framing::tag_of(&stdout_content).unwrap();
         assert_eq!(crate::framing::tag_of(&stderr_content), Some(tag), "one tag per run");
-        assert!(stdout_content.contains(&format!("{tag} stage=build")));
+        assert!(stdout_content.contains(&format!("{tag} operation=build")));
         assert!(stdout_content.contains("Hello from stdout"));
         assert!(!stdout_content.contains("Warning message"), "stderr line must not land in stdout file");
         assert!(stderr_content.contains("Warning message"));

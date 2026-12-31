@@ -83,7 +83,7 @@ pub fn compute_operation_key(
     scope: &KeyScope<'_>,
 ) -> Result<Option<OperationKey>, String> {
     let KeyScope { variant, target, host } = *scope;
-    debug!(stage = %stage_name, inputs = inputs.len(), variant = %variant, target = %target, host = %host, "Computing operation key");
+    debug!(operation = %stage_name, inputs = inputs.len(), variant = %variant, target = %target, host = %host, "Computing operation key");
     trace!("  workspace: {}", workspace.display());
     trace!("  inputs: {:?}", inputs);
     trace!("  command: {}", command);
@@ -117,7 +117,7 @@ pub fn compute_operation_key(
     let combined = format!("{}{}{}{}{}", inputs_hash, command_hash, env_hash, variant_hash, platform_hash);
     let key = sha256_string(&combined);
     
-    debug!(stage = %stage_name, key = %&key[..16.min(key.len())], "Computed operation key");
+    debug!(operation = %stage_name, key = %&key[..16.min(key.len())], "Computed operation key");
     
     Ok(Some(OperationKey {
         inputs_hash,
@@ -178,7 +178,7 @@ pub fn hash_file_patterns(workspace: &Path, patterns: &[String], stage_name: &st
                     }
                 }
                 if pattern_count == 0 {
-                    warn!("Input pattern '{}' matched 0 files", pattern);
+                    warn!(operation = %stage_name, "Pattern '{}' matched 0 files", pattern);
                 } else {
                     trace!("  pattern '{}' matched {} files", pattern, pattern_count);
                 }
@@ -197,7 +197,7 @@ pub fn hash_file_patterns(workspace: &Path, patterns: &[String], stage_name: &st
     
     // If inputs declared but 0 files matched, return None (uncacheable)
     if file_count == 0 {
-        warn!("[{}] Input patterns declared but 0 files matched - cache disabled", stage_name);
+        warn!(operation = %stage_name, "Patterns declared but 0 files matched - not cached");
         return Ok(None);
     }
     
@@ -239,7 +239,7 @@ pub fn hash_file_patterns(workspace: &Path, patterns: &[String], stage_name: &st
     
     let elapsed = start.elapsed();
     debug!(
-        stage = %stage_name,
+        operation = %stage_name,
         files = file_count,
         bytes = total_bytes,
         elapsed = ?elapsed,

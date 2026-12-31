@@ -97,7 +97,7 @@ fn changed_inputs_redeploy_before_postflight() {
     let out = run(&dir, "postflight", &[]);
     assert!(out.status.success(), "stderr={}", stderr(&out));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("Running effect 'deploy': its inputs or definition changed"), "stdout={stdout}");
+    assert!(stdout.contains("Effect: running: effect=deploy reason=\"its inputs or definition changed"), "stdout={stdout}");
     assert_eq!(deploys(&dir), 2);
     assert_eq!(fs::read_to_string(dir.path().join("deployed.txt")).unwrap(), "v2");
 }

@@ -89,7 +89,7 @@ work:
     let log_content = fs::read_to_string(&combined_log).unwrap();
     // Log format uses key=value frames, not the old `=== Stage: ... ===` banner.
     assert!(
-        log_content.contains("stage=test") && log_content.contains("variant=debug"),
+        log_content.contains("operation=test") && log_content.contains("variant=debug"),
         "Log should contain stage header: {log_content}"
     );
     assert!(log_content.contains("Default mode test"), "Log should contain task output");
@@ -139,7 +139,7 @@ work:
     let log_content = fs::read_to_string(&stdout_log).unwrap();
     // Log format uses key=value frames, not the old `=== Stage: ... ===` banner.
     assert!(
-        log_content.contains("stage=test") && log_content.contains("variant=debug"),
+        log_content.contains("operation=test") && log_content.contains("variant=debug"),
         "Log should contain stage header: {log_content}"
     );
     assert!(log_content.contains("Split mode test"), "Log should contain task output");
@@ -310,7 +310,7 @@ work:
     let log_content = fs::read_to_string(&combined_log).unwrap();
     // Log format uses key=value frames, not the old `=== Stage: ... ===` banner.
     assert!(
-        log_content.contains("stage=test") && log_content.contains("variant=debug"),
+        log_content.contains("operation=test") && log_content.contains("variant=debug"),
         "Log should contain stage header: {log_content}"
     );
 }

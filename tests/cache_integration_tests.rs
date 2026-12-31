@@ -160,7 +160,7 @@ output: output.txt
     assert_eq!(exec_count, 1, "Second run should be cached (no re-execution)");
     
     // Verify cache hit message
-    assert!(result2.stderr.contains("Cache hit") || result2.stdout.contains("Cache hit"), 
+    assert!(result2.stderr.contains("Cache: hit") || result2.stdout.contains("Cache: hit"), 
             "Should indicate cache hit");
 }
 
@@ -497,7 +497,7 @@ work:
     assert!(second.success);
     assert_eq!(ws.read_file("runs.log").matches("run").count(), 1,
                "Unchanged inputs: the operation is skipped");
-    assert!(second.stdout.contains("Inputs unchanged") || second.stderr.contains("Inputs unchanged"),
+    assert!(second.stdout.contains("inputs unchanged") || second.stderr.contains("inputs unchanged"),
             "Skip is reported: {}", second.stdout);
 
     ws.write_file("src/main.txt", "version 2");

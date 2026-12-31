@@ -664,7 +664,7 @@ in progress can be followed live. The on-disk log is plain text (ANSI colors
 stripped); colors still show live on the console.
 
 farm's own lines in the file carry a tag that is new for every run,
-`[farm:1a2b3c4d] stage=build …`, and the file's first line names it. Step
+`[farm:1a2b3c4d] operation=build …`, and the file's first line names it. Step
 output is written unchanged; a step cannot know the tag, so its output never
 passes for farm's. `farm log` shows farm's lines as `[farm] …`, and puts a
 note before any step line that only looks like one. The tag is a reading
@@ -684,7 +684,7 @@ These paths are internal and change between versions. Read them through
 ```bash
 farm log                          # log of the most recent run, whatever the goal
 farm log -l                       # list the saved logs
-farm log build                    # log of the most recent `build` run
+farm log build                    # log of the most recent `build` run (a goal or an operation)
 farm log build --list             # recent `build` runs, newest first, numbered @0, @1, ...
 farm log build@2                  # the `build` run 2 back (@2 alone: across all goals)
 farm log 7d8e1a                   # a run by ID, or a unique prefix/suffix of it
@@ -751,7 +751,7 @@ farm reads these from the environment:
 | `FARM_PROFILE` | [Profile](#profiles) for a branch no profile maps; never overrides the mapping (not from `.env`) |
 | `FARM_BRANCH` | Branch for profile selection when HEAD is detached (not from `.env`) |
 | `NO_COLOR` | Disable colored output (e.g. the `farm version` banner) |
-| `RUST_LOG` | Logging level (e.g. `farm=debug`, `farm::cache=debug`) |
+| `RUST_LOG` | Logging level (e.g. `farm=info`, `farm::cache=debug`). Default: warnings and errors when stderr is not a terminal, off on a terminal |
 
 During a run, farm also **sets** these for each operation's command
 (plus anything from the `[env]` section, which cannot override them):
@@ -1235,7 +1235,7 @@ Example output:
 [build] Computing operation key for 2 input patterns
 [build] Hashed 19 files, 33549 total bytes in 2.2ms (parallel)
 [build] Computed operation key: 34f874672a303c72
-⚡ Cache hit for stage: build (key: 34f874672a30)
+⚡️ Cache: hit, outputs verified: operation=build key=34f874672a30
 ```
 
 **If you see "0 files matched"**, your glob patterns are wrong (see [Glob Pattern Syntax](#glob-pattern-syntax-important)).
@@ -1448,7 +1448,7 @@ work: make build
 
 2. **Run again to verify cache hit:**
    ```bash
-   farm run build              # Should say "Cache hit"
+   farm run build              # Should say "Cache: hit"
    ```
 
 3. **Modify a file you declared and verify cache miss:**

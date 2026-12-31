@@ -4,7 +4,7 @@
 //!
 //! A task can print anything, including text that starts with `[farm]`. So
 //! farm does not mark its lines with a fixed prefix but with a tag that is
-//! new for every run: `[farm:1a2b3c4d] stage=build …`. The tag comes from a
+//! new for every run: `[farm:1a2b3c4d] operation=build …`. The tag comes from a
 //! random source the task does not see (it is not in the environment), and
 //! farm writes it as the first line of every log file, before any task
 //! runs. A reader takes the tag from that first line and treats only lines

@@ -64,8 +64,12 @@ pub struct ReplayManifest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vcs_ref: Option<VcsRef>,
     
-    /// Goal that was executed
+    /// Operation that was executed (the one the requested goal maps to)
     pub goal: String,
+
+    /// The goal as requested, when its name differs from the operation's
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_name: Option<String>,
     
     /// Variant used for execution
     pub variant: String,
@@ -198,6 +202,7 @@ impl ReplayManifest {
             build_id: build_id.to_string(),
             vcs_ref: None,
             goal: goal.to_string(),
+            goal_name: None,
             variant: variant.to_string(),
             target: platform.target.to_string(),
             host: platform.host.to_string(),
@@ -210,6 +215,13 @@ impl ReplayManifest {
             interactive,
             schema_version: Self::SCHEMA_VERSION,
         }
+    }
+
+    /// Record the goal name the run was requested by, if it is not simply
+    /// the operation's name.
+    pub fn with_goal_name(mut self, name: Option<&str>) -> Self {
+        self.goal_name = name.filter(|n| *n != self.goal).map(str::to_string);
+        self
     }
 
     /// Lifecycle state, resolving v2 manifests that predate the `status` field.
@@ -250,6 +262,7 @@ impl ReplayManifest {
             build_id: build_id.to_string(),
             vcs_ref,
             goal: goal.to_string(),
+            goal_name: None,
             variant: variant.to_string(),
             target: platform.target.to_string(),
             host: platform.host.to_string(),
@@ -489,6 +502,7 @@ mod tests {
     fn test_manifest_serialization() {
         let manifest = ReplayManifest {
             build_id: "test-build-123".to_string(),
+            goal_name: None,
             vcs_ref: Some(VcsRef::Git {
                 commit: "abc123def".to_string(),
                 ref_name: Some("main".to_string()),
@@ -554,6 +568,7 @@ mod tests {
     fn test_manifest_summary() {
         let manifest = ReplayManifest {
             build_id: "build-456".to_string(),
+            goal_name: None,
             vcs_ref: None,
             goal: "test".to_string(),
             variant: "default".to_string(),

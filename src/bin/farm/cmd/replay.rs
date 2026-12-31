@@ -186,7 +186,7 @@ pub(crate) fn resolve_replay_build_dir(input: &str) -> Result<PathBuf, Box<dyn s
     let cwd = std::env::current_dir()?;
     let farm_dir = cwd.join(".farm");
 
-    // Build ID first, then newest run of a goal by that name.
+    // Build ID first, then newest run of a goal or operation by that name.
     if let Some(run) = farm::runs::resolve(&farm_dir, input, None) {
         return Ok(run.dir);
     }
@@ -198,14 +198,12 @@ pub(crate) fn resolve_replay_build_dir(input: &str) -> Result<PathBuf, Box<dyn s
         return Err(format!("No run found for '{}', and no runs are recorded yet", input).into());
     }
 
-    let mut known: Vec<String> = available
-        .iter()
-        .filter_map(|run| run.goal().map(|g| g.to_string()))
-        .collect();
+    let mut known: Vec<&str> = available.iter().flat_map(|run| [run.requested(), run.goal()]).flatten().collect();
+    known.sort_unstable();
     known.dedup();
 
     Err(format!(
-        "No run found for '{}'. Recorded goals: {}",
+        "No run found for '{}'. Recorded: {}",
         input,
         known.join(", ")
     )
