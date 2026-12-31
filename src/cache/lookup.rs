@@ -24,7 +24,7 @@ pub enum CacheResult {
         /// Content hash of the cached outputs; `None` when the operation
         /// declares no outputs (see [`CacheEntry::content_hash`]).
         content_hash: Option<String>,
-        /// How long the run that wrote the entry took, when recorded.
+        /// How long the work took when it last ran, when recorded.
         duration_ms: Option<u64>,
         /// Parcel reference for retrieving outputs
         parcel_ref: Option<String>,

@@ -104,9 +104,10 @@ pub struct StageResult {
     pub cache_key: Option<String>,
     /// Whether this stage was a cache hit (skipped execution)
     pub cache_hit: bool,
-    /// On a cache hit: how much longer the run that filled the cache took
-    /// than this check. `None` when unknown or when nothing was saved.
-    pub saved_ms: Option<u64>,
+    /// On a cache hit: the time the work took when it last ran, less the
+    /// time of this check. Negative when running it would have been
+    /// cheaper; `None` when that time was not recorded (or no cache hit).
+    pub saved_ms: Option<i64>,
     /// 6-hex-char operation identity hash. Computed from the
     /// Farmfile-declared shape; stable across runs.
     pub work_hash: String,
@@ -644,7 +645,7 @@ impl Executor {
                     // Check cache
                     let cache_result = exec_ctx.cache.lookup(&key);
                     
-                    if let CacheResult::Hit { operation_key, content_hash: None, duration_ms: original_ms, .. } = &cache_result {
+                    if let CacheResult::Hit { operation_key, content_hash: None, duration_ms: work_ms, .. } = &cache_result {
                         if outputs.is_empty() {
                             crate::outln!("⏭️  Cache: inputs unchanged, skipping: operation={} key={}", stage.label, operation_key.short());
                             info_icon!("⏭", operation = %stage.label, key = %operation_key.short(), "Inputs unchanged since last successful run");
@@ -659,13 +660,13 @@ impl Executor {
                                 task_results: vec![],  // No tasks executed (inputs unchanged)
                                 cache_key: Some(operation_key.short().to_string()),
                                 cache_hit: true,
-                                saved_ms: saved_ms(*original_ms, stage_duration),
+                                saved_ms: saved_ms(*work_ms, stage_duration),
                                 work_hash: work_hash.clone(),
                                 effect: None,
                             });
                         }
                     }
-                    if let CacheResult::Hit { operation_key, content_hash: Some(content_hash), duration_ms: original_ms, .. } = &cache_result {
+                    if let CacheResult::Hit { operation_key, content_hash: Some(content_hash), duration_ms: work_ms, .. } = &cache_result {
                         // Verify outputs exist and match stored hash
                         match hash_file_patterns(&exec_ctx.workspace, &outputs, &stage.label) {
                             Ok(Some(current_hash)) if current_hash == *content_hash => {
@@ -685,7 +686,7 @@ impl Executor {
                                     task_results: vec![],  // No tasks executed (cached)
                                     cache_key: Some(operation_key.short().to_string()),
                                     cache_hit: true,
-                                    saved_ms: saved_ms(*original_ms, stage_duration),
+                                    saved_ms: saved_ms(*work_ms, stage_duration),
                                     work_hash: work_hash.clone(),
                                     effect: None,
                                 });
@@ -811,6 +812,9 @@ impl Executor {
             
             // Store cache entry on success if we computed an operation key (requires inputs declared)
             if let Some(key) = operation_key {
+                // Only the work itself: without `input:` there would be no
+                // hashing either, so this is what a cache hit really saves.
+                let work_ms = result.task_results.iter().map(|t| t.duration_ms).sum();
                 // Hash actual output files for content verification. Without
                 // outputs, the entry records the successful run only.
                 let output_hash = if outputs.is_empty() {
@@ -827,7 +831,7 @@ impl Executor {
                             Some(stage.label.clone()),
                             Some(exec_ctx.variant.clone()),
                             Some(&exec_ctx.workspace),
-                            Some(stage_duration),
+                            Some(work_ms),
                         ) {
                             debug!(operation = %stage.label, error = %e, "Failed to store cache entry");
                         } else {
@@ -895,9 +899,10 @@ impl std::fmt::Debug for Executor {
     }
 }
 
-/// Time a cache hit saved: the original duration less that of the check.
-fn saved_ms(original_ms: Option<u64>, check_ms: u64) -> Option<u64> {
-    original_ms?.checked_sub(check_ms).filter(|ms| *ms > 0)
+/// Time a cache hit saved: that of the work less that of the check.
+fn saved_ms(work_ms: Option<u64>, check_ms: u64) -> Option<i64> {
+    let signed = |ms: u64| i64::try_from(ms).unwrap_or(i64::MAX);
+    Some(signed(work_ms?) - signed(check_ms))
 }
 
 /// Generate the per-run build ID used when neither `--build-id` nor

@@ -164,9 +164,8 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
     match executor.execute_plan(&plan, &goal, &variant, &platform, &opts) {
         Ok(result) => {
             let mut took = farm::duration::human(result.total_duration_ms);
-            let saved: u64 = result.executed_stages.iter().filter_map(|s| s.saved_ms).sum();
-            if saved > 0 {
-                took.push_str(&format!(" saved={}", farm::duration::human(saved)));
+            if let Some(saved) = crate::cmd::summary::total_saved(&result) {
+                took.push_str(&format!(" saved={}", farm::duration::signed(saved)));
             }
             let has_outputs = |label: &str| plan.stages.iter().any(|s| s.label == label && !s.outputs.is_empty());
             let goal_info = if requested_goal == goal { goal.clone() } else { format!("{requested_goal} (operation {goal})") };

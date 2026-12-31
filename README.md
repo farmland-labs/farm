@@ -920,7 +920,7 @@ values. The output files' **hash** is not part of the key; it is stored with
 the entry and checked on every lookup, so a deleted/changed artifact correctly
 forces a rebuild.
 
-### ⚠️ WARNING: Incomplete Input Declarations Cause False Cache Hits
+### <a id="cache-false-hits"></a>⚠️ WARNING: Incomplete Input Declarations Cause False Cache Hits
 
 **The cache is only as correct as your `input` declaration.** If you fail to declare a file that affects your build output, Farm will not detect changes to that file, leading to **false cache hits** (skipping execution when it should have run).
 
@@ -1200,6 +1200,47 @@ The `after:` relationship is ambiguous by design—it might mean:
 - "Order for side effects" (deploy after build, but deploy doesn't read build output)
 
 Making `after:` automatically imply "include all outputs" would be incorrect in some cases.
+
+### <a id="cache-saved"></a>Is Caching Worth It? The `SAVED` Column
+
+Checking the cache is not free: Farm hashes every `input:` file and, to confirm
+a hit, every `output:` file. For a quick command or a very large set of files,
+that can take longer than just running the command. Every run ends with a table
+that shows it:
+
+```
+✅ Run: completed: duration=12.275s saved=2m 59s
+   Farmfile: Farmfile  Goal: test (operation test_workspace)  Variant: default  Target: linux-aarch64
+      OPERATION        STATUS        TIME    SAVED  KEY
+   ⏭  setup_env        unchanged   0.155s  -0.149s  f967cb88313f
+   ⚡ build_workspace  cached     12.100s   2m 59s  997eb37d9f82
+   ✓  test_workspace   ran         0.020s        -  -
+```
+
+`SAVED` is the time the operation's work took when it last ran, minus the time
+of this check:
+
+| `SAVED` | Meaning |
+|---|---|
+| `2m 59s` | The cache hit saved this much time. |
+| `-0.149s` | **The cache costs you time:** running the operation would have been faster than checking it. |
+| `?` | A cache hit, but how long the work took was not recorded. |
+| `-` | Not a cache hit, so nothing to compare. |
+
+`saved=` in the `Run:` line is the total, with losses subtracted.
+
+**A negative value means the caching strategy hurts here.** Either:
+
+- **Refine it.** List only the final artifacts in `output:` (`target/release/myapp`
+  instead of `target/release/*`), and exclude files from `input:` that cannot
+  affect the result (`!docs/**`). Never drop an input that does affect it: that
+  causes [false cache hits](#cache-false-hits). A slow `env_command` in
+  `[cache]` also counts, for every operation with `input:`.
+- **Stop caching it.** Remove `input:` and the operation always runs, without
+  any hashing. This suits quick commands that are safe to repeat.
+
+A small loss that comes and goes is just timing noise; look for operations that
+lose time on every hit.
 
 ### Cache Storage
 

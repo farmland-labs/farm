@@ -14,9 +14,23 @@ pub fn human(ms: u64) -> String {
     }
 }
 
+/// [`human`] with a minus sign for a negative duration (`-0.149s`).
+pub fn signed(ms: i64) -> String {
+    let sign = if ms < 0 { "-" } else { "" };
+    format!("{sign}{}", human(ms.unsigned_abs()))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::human;
+    use super::{human, signed};
+
+    #[test]
+    fn negative_durations_keep_their_sign() {
+        assert_eq!(signed(155), "0.155s");
+        assert_eq!(signed(0), "0.000s");
+        assert_eq!(signed(-149), "-0.149s");
+        assert_eq!(signed(-125_000), "-2m 05s");
+    }
 
     #[test]
     fn scales_with_magnitude() {

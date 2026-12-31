@@ -50,12 +50,22 @@ fn run(dir: &TempDir, goal: &str) -> Output {
     run_logged(dir, goal, None)
 }
 
-fn run_logged(dir: &TempDir, goal: &str, rust_log: Option<&str>) -> Output {
+/// `farm` in `dir`, without the caller's farm settings: these tests may
+/// themselves run as a farm operation, which sets `FARM_WORKSPACE` and more.
+fn farm(dir: &TempDir) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_farm"));
-    cmd.current_dir(dir.path()).args(["run", "--non-interactive", goal]);
-    for var in ["FARM_GOAL", "FARM_VARIANT", "FARM_BUILD_ID", "FARM_FARMFILE", "FARM_CTX", "FARM_PROFILE", "RUST_LOG"] {
-        cmd.env_remove(var);
+    cmd.current_dir(dir.path()).env_remove("RUST_LOG");
+    for (var, _) in std::env::vars_os() {
+        if var.to_string_lossy().starts_with("FARM_") {
+            cmd.env_remove(var);
+        }
     }
+    cmd
+}
+
+fn run_logged(dir: &TempDir, goal: &str, rust_log: Option<&str>) -> Output {
+    let mut cmd = farm(dir);
+    cmd.args(["run", "--non-interactive", goal]);
     if let Some(level) = rust_log {
         cmd.env("RUST_LOG", level);
     }
@@ -142,8 +152,7 @@ fn logs_are_found_by_goal_and_by_operation() {
     run(&dir, "test");
     run(&dir, "test");
     let log = |args: &[&str]| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_farm"));
-        let out = cmd.current_dir(dir.path()).arg("log").args(args).env_remove("RUST_LOG").output().unwrap();
+        let out = farm(&dir).arg("log").args(args).output().unwrap();
         assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
@@ -152,4 +161,18 @@ fn logs_are_found_by_goal_and_by_operation() {
     assert_eq!(by_goal, log(&["test_workspace"]));
     assert_eq!(log(&["test", "--list"]).lines().count(), 2);
     assert_eq!(log(&["test", "--list"]), log(&["test_workspace", "--list"]));
+}
+
+/// The key's `env_command` makes every check slow, so the cache costs more
+/// than the work it skips.
+#[test]
+fn a_check_slower_than_the_work_is_a_loss() {
+    let dir = project();
+    let farmfile = "version: 2\n\n[cache]\nenv_command:\n    SLOW: sleep 0.5\n\n[goal]\nquick: quick\n\n[.quick]\ninput: a.txt\nwork: true\n";
+    fs::write(dir.path().join("Farmfile"), farmfile).unwrap();
+    run(&dir, "quick");
+    let out = run(&dir, "quick");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains(" saved=-0."), "{stdout}");
+    assert!(row(&stdout, "quick").contains(" -0."), "{stdout}");
 }

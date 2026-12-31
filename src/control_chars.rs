@@ -20,7 +20,9 @@
 /// - CSI sequences `ESC [ … <final-byte>` (covers SGR / cursor / mode).
 /// - OSC sequences `ESC ] … BEL` or `ESC ] … ESC \` (covers `ESC ]8;;`
 ///   hyperlinks emitted by cargo / clippy).
-/// - Any other `ESC <byte>` two-byte form (best-effort fallback).
+/// - Any other escape: `ESC`, optional intermediate bytes (0x20-0x2F), one
+///   final byte. Covers `ESC ( B` (select ASCII), which terminfo's `sgr0`
+///   for xterm, and so Rust's test runner, puts in every color reset.
 pub fn strip_ansi(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
@@ -61,8 +63,15 @@ pub fn strip_ansi(input: &str) -> String {
                     }
                 }
                 _ => {
-                    // Plain ESC <byte>: skip both.
-                    i += 2;
+                    i += 1;
+                    while i < bytes.len() && (0x20..=0x2f).contains(&bytes[i]) {
+                        i += 1;
+                    }
+                    // Anything else (a control or non-ASCII character) is
+                    // not part of the sequence.
+                    if i < bytes.len() && (0x30..=0x7e).contains(&bytes[i]) {
+                        i += 1;
+                    }
                 }
             }
         } else {
@@ -106,6 +115,19 @@ mod tests {
         // next used to survive as an OSC 52 clipboard write.
         assert_eq!(sanitize_line("x\x1b"), "x");
         assert_eq!(sanitize_line("]52;c;ZXZpbA==\x07"), "]52;c;ZXZpbA==");
+    }
+
+    #[test]
+    fn escapes_with_intermediate_bytes_are_removed_whole() {
+        assert_eq!(strip_ansi("test a ... \x1b[32mok\x1b(B\x1b[m"), "test a ... ok");
+        assert_eq!(strip_ansi("a\x1b7b\x1b#8c"), "abc");
+        assert_eq!(strip_ansi("a\x1b("), "a");
+    }
+
+    #[test]
+    fn an_escape_before_other_characters_takes_only_itself() {
+        assert_eq!(strip_ansi("a\x1b\u{e9}b"), "a\u{e9}b");
+        assert_eq!(strip_ansi("a\x1b\x1b[31mb"), "ab");
     }
 
     #[test]

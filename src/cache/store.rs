@@ -187,7 +187,8 @@ pub struct CacheEntry {
     pub content_hash: Option<String>,
     /// Optional parcel reference for retrieving outputs
     pub parcel_ref: Option<String>,
-    /// How long the run that wrote this entry took; the time a skip saves.
+    /// How long the work took in the run that wrote this entry, without
+    /// farm's own hashing; what a skip saves, before the cost of the check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     /// Stage name for human-readable identification

@@ -31,7 +31,11 @@ pub(crate) fn table(run: &ExecutionResult, has_outputs: impl Fn(&str) -> bool) -
     let none = || "-".to_string();
     let started = run.executed_stages.iter().map(|r| {
         let (symbol, word) = status(r, has_outputs(&r.stage_label), run.cancelled.is_some());
-        let saved = r.saved_ms.map_or_else(none, duration::human);
+        let saved = match r.saved_ms {
+            Some(ms) => duration::signed(ms),
+            None if r.cache_hit => "?".to_string(),
+            None => none(),
+        };
         let key = r.cache_key.as_deref().unwrap_or("-");
         (symbol, r.stage_label.as_str(), word, duration::human(r.duration_ms), saved, key)
     });
@@ -54,11 +58,17 @@ pub(crate) fn table(run: &ExecutionResult, has_outputs: impl Fn(&str) -> bool) -
     lines
 }
 
+/// What the run's cache hits saved in total, losses subtracted. `None`
+/// without a hit whose saving is known.
+pub(crate) fn total_saved(run: &ExecutionResult) -> Option<i64> {
+    run.executed_stages.iter().filter_map(|r| r.saved_ms).reduce(|a, b| a + b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn result(label: &str, ms: u64, key: Option<&str>, saved_ms: Option<u64>, hit: bool, success: bool) -> StageResult {
+    fn result(label: &str, ms: u64, key: Option<&str>, saved_ms: Option<i64>, hit: bool, success: bool) -> StageResult {
         StageResult {
             stage_label: label.into(),
             variant: "default".into(),
@@ -95,13 +105,28 @@ mod tests {
             table(&run(results, &["package"]), |label| label == "build_workspace"),
             [
                 "      OPERATION        STATUS        TIME   SAVED  KEY",
-                "   ⏭  setup_env        unchanged   0.155s       -  f967cb88313f",
+                "   ⏭  setup_env        unchanged   0.155s       ?  f967cb88313f",
                 "   ⚡ build_workspace  cached     44.247s  3m 12s  997eb37d9f82",
                 "   ✓  lint             ran         2m 05s       -  -",
                 "   ✗  test             failed      0.007s       -  -",
                 "   ○  package          not run          -       -  -",
             ]
         );
+    }
+
+    #[test]
+    fn a_loss_is_negative_and_an_unknown_saving_is_marked() {
+        let results = vec![
+            result("setup", 155, Some("f967cb88313f"), Some(-149), true, true),
+            result("package", 20, Some("5fe234e240c1"), None, true, true),
+            result("build", 10, Some("997eb37d9f82"), Some(100), true, true),
+            result("test", 7, None, None, false, true),
+        ];
+        let run = run(results, &[]);
+        let saved = |line: &String| line.split_whitespace().nth(4).unwrap().to_string();
+        let lines = table(&run, |_| false);
+        assert_eq!(lines[1..].iter().map(saved).collect::<Vec<_>>(), ["-0.149s", "?", "0.100s", "-"]);
+        assert_eq!(total_saved(&run), Some(-49));
     }
 
     #[test]
