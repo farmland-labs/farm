@@ -5,10 +5,12 @@
 use std::path::PathBuf;
 
 /// Minimal work.json structure for replay command.
-/// We only need goal and variant to replay a build.
+/// We only need the requested name and variant to replay a build.
 #[derive(serde::Deserialize)]
 struct ReplayWorkJson {
-    goal: String,
+    /// Absent when an operation was run directly.
+    goal: Option<String>,
+    requested_operations: Vec<String>,
     #[serde(default)]
     variant: String,
     build_id: String,
@@ -48,7 +50,13 @@ pub(crate) fn handle_replay_command(
     
     let work_json_content = std::fs::read_to_string(&work_json_path)?;
     let work: ReplayWorkJson = serde_json::from_str(&work_json_content)
-        .map_err(|e| format!("Failed to parse work.json: {}", e))?;
+        .map_err(|e| format!("Failed to parse work.json (runs of an older farm cannot be replayed): {}", e))?;
+    // The goal, or the operation that was run directly.
+    let requested = work
+        .goal
+        .as_ref()
+        .or(work.requested_operations.first())
+        .ok_or("work.json names neither a goal nor an operation")?;
     
     // Determine Farmfile path
     // Priority: --farmfile flag > workspace/Farmfile > current dir Farmfile
@@ -72,7 +80,7 @@ pub(crate) fn handle_replay_command(
     eprintln!("🔄 Replaying build");
     eprintln!("   Build ID:   {}", work.build_id);
     eprintln!("   Farmfile:   {}", farmfile.display());
-    eprintln!("   Goal:       {}", work.goal);
+    eprintln!("   {:<11} {}", if work.goal.is_some() { "Goal:" } else { "Operation:" }, requested);
     eprintln!("   Variant:    {}", if work.variant.is_empty() { "default" } else { &work.variant });
     eprintln!("   Build dir:  {}", build_dir.display());
     
@@ -123,7 +131,7 @@ pub(crate) fn handle_replay_command(
         eprintln!("   FARM_REPLAY_OF={} FARM_BUILD_DIR={} farm run {} --variant {} -f {}",
             work.build_id,
             build_dir.display(),
-            work.goal,
+            requested,
             if work.variant.is_empty() { "default" } else { &work.variant },
             farmfile.display()
         );
@@ -142,7 +150,7 @@ pub(crate) fn handle_replay_command(
     let status = Command::new(std::env::current_exe()?)
         .args([
             "run",
-            &work.goal,
+            requested,
             "--variant",
             if work.variant.is_empty() { "default" } else { &work.variant },
             "-f",
@@ -198,14 +206,10 @@ pub(crate) fn resolve_replay_build_dir(input: &str) -> Result<PathBuf, Box<dyn s
         return Err(format!("No run found for '{}', and no runs are recorded yet", input).into());
     }
 
-    let mut known: Vec<&str> = available.iter().flat_map(|run| [run.requested(), run.goal()]).flatten().collect();
-    known.sort_unstable();
-    known.dedup();
-
     Err(format!(
         "No run found for '{}'. Recorded: {}",
         input,
-        known.join(", ")
+        farm::runs::recorded_names(&available).join(", ")
     )
     .into())
 }

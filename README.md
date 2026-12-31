@@ -654,10 +654,13 @@ run, or set explicitly with `--build-id` / `FARM_BUILD_ID`:
 ```
 .farm/run/<build-id>/
 ├── log/
-│   └── <goal>_<variant>_<target>.log   # streamed build log (combined, default)
+│   └── <name>_<variant>_<target>.log   # streamed build log (combined, default)
 ├── manifest.json                # build metadata (git commit, timing, stages)
 └── work.json                    # used by `farm replay`
 ```
+
+`<name>` is what you asked for: the goal, or the operation when you ran one
+directly. The two are recorded separately, also when they share a name.
 
 Output is **streamed into the log file line-by-line** as it arrives, so a build
 in progress can be followed live. The on-disk log is plain text (ANSI colors
@@ -758,7 +761,7 @@ During a run, farm also **sets** these for each operation's command
 
 | Variable | Example |
 |----------|---------|
-| `FARM_GOAL` | `build` |
+| `FARM_GOAL` | `build` (the goal; not set when an operation is run directly) |
 | `FARM_VARIANT` | `release` |
 | `FARM_TARGET` | `linux-x86_64-musl` |
 | `FARM_TARGET_OS` / `FARM_TARGET_ARCH` / `FARM_TARGET_ABI` | `linux` / `x86_64` / `musl` (empty if none) |

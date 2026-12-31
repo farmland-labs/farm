@@ -263,7 +263,8 @@ run a same-named operation instead (§1).
 
 1. Separate goal and operation (§6) with one operation per goal: the
    request type, manifest, `work.json`, names, retention, `farm log`,
-   `farm replay`, `FARM_GOAL`. In farmland, farm-buddy reads `work_hash`.
+   `farm replay`, `FARM_GOAL`. In farmland, farm-buddy reads `work_hash`. **Done.**
+   Manifest schema 7; older manifests are not read.
 2. Parser: `version: 3`, lists, and the new errors (§1).
 3. Execution: order, `--only`, checks over the whole list (§2–§4).
 4. `farm plan`, the host warning, structure schema 5 (§5, §7).

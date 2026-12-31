@@ -12,6 +12,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{ExecutionResult, StageResult, TaskResult};
+use crate::request::Request;
 use crate::target::BuildPlatform;
 
 /// VCS reference info at build time.
@@ -64,12 +65,18 @@ pub struct ReplayManifest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vcs_ref: Option<VcsRef>,
     
-    /// Operation that was executed (the one the requested goal maps to)
-    pub goal: String,
-
-    /// The goal as requested, when its name differs from the operation's
+    /// The goal's name; absent when an operation was run directly
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub goal_name: Option<String>,
+    pub goal: Option<String>,
+
+    /// The operations the goal lists, or the one operation run directly
+    pub requested_operations: Vec<String>,
+
+    /// Identifies the requested work across runs, see
+    /// [`crate::work_hash::combine_work_hashes`]. Empty while the run
+    /// executes, or when a requested operation never got to run.
+    #[serde(default)]
+    pub work_hash: String,
     
     /// Variant used for execution
     pub variant: String,
@@ -181,7 +188,11 @@ impl ReplayManifest {
     /// plain values.
     ///
     /// v6 adds `effect` to operations (farm ADR 0002), with `#[serde(default)]`.
-    pub const SCHEMA_VERSION: u32 = 6;
+    ///
+    /// v7 separates goal and operations (farm ADR 0004): `goal` is the goal's
+    /// name, `requested_operations` what it runs; `goal_name` is gone and
+    /// `work_hash` is new. Older manifests are not read.
+    pub const SCHEMA_VERSION: u32 = 7;
 
     /// Create the run-start stub, recording only what is known before any work
     /// happens. Rewritten in full by [`ReplayManifest::from_execution`] when the
@@ -192,7 +203,7 @@ impl ReplayManifest {
     /// anyway is not worth it.
     pub fn running(
         build_id: &str,
-        goal: &str,
+        request: &Request,
         variant: &str,
         platform: &BuildPlatform,
         interactive: bool,
@@ -201,8 +212,9 @@ impl ReplayManifest {
         Self {
             build_id: build_id.to_string(),
             vcs_ref: None,
-            goal: goal.to_string(),
-            goal_name: None,
+            goal: request.goal().map(str::to_string),
+            requested_operations: request.operations().to_vec(),
+            work_hash: String::new(),
             variant: variant.to_string(),
             target: platform.target.to_string(),
             host: platform.host.to_string(),
@@ -217,11 +229,9 @@ impl ReplayManifest {
         }
     }
 
-    /// Record the goal name the run was requested by, if it is not simply
-    /// the operation's name.
-    pub fn with_goal_name(mut self, name: Option<&str>) -> Self {
-        self.goal_name = name.filter(|n| *n != self.goal).map(str::to_string);
-        self
+    /// The requested name: the goal, or the operation run directly.
+    pub fn requested(&self) -> Option<&str> {
+        self.goal.as_deref().or_else(|| self.requested_operations.first().map(String::as_str))
     }
 
     /// Lifecycle state, resolving v2 manifests that predate the `status` field.
@@ -239,7 +249,7 @@ impl ReplayManifest {
     #[allow(clippy::too_many_arguments)]
     pub fn from_execution(
         build_id: &str,
-        goal: &str,
+        request: &Request,
         variant: &str,
         platform: &BuildPlatform,
         result: &ExecutionResult,
@@ -254,15 +264,22 @@ impl ReplayManifest {
         // still running or already finished.
         let created_at = chrono::DateTime::<chrono::Utc>::from(started_at).to_rfc3339();
         
-        let operations = result.executed_stages.iter()
+        let operations: Vec<OperationManifest> = result.executed_stages.iter()
             .map(OperationManifest::from_result)
             .collect();
+        let hashes: Vec<&str> = request
+            .operations()
+            .iter()
+            .map(|label| operations.iter().find(|op| op.label == *label).map_or("", |op| op.work_hash.as_str()))
+            .collect();
+        let work_hash = crate::work_hash::combine_work_hashes(&hashes);
         
         Self {
             build_id: build_id.to_string(),
             vcs_ref,
-            goal: goal.to_string(),
-            goal_name: None,
+            goal: request.goal().map(str::to_string),
+            requested_operations: request.operations().to_vec(),
+            work_hash,
             variant: variant.to_string(),
             target: platform.target.to_string(),
             host: platform.host.to_string(),
@@ -502,12 +519,13 @@ mod tests {
     fn test_manifest_serialization() {
         let manifest = ReplayManifest {
             build_id: "test-build-123".to_string(),
-            goal_name: None,
+            requested_operations: vec!["compile".to_string()],
+            work_hash: String::new(),
             vcs_ref: Some(VcsRef::Git {
                 commit: "abc123def".to_string(),
                 ref_name: Some("main".to_string()),
             }),
-            goal: "build".to_string(),
+            goal: Some("build".to_string()),
             variant: "debug".to_string(),
             target: "linux-x86_64".to_string(),
             host: "linux-x86_64".to_string(),
@@ -568,9 +586,10 @@ mod tests {
     fn test_manifest_summary() {
         let manifest = ReplayManifest {
             build_id: "build-456".to_string(),
-            goal_name: None,
+            requested_operations: vec!["integration".to_string()],
+            work_hash: String::new(),
             vcs_ref: None,
-            goal: "test".to_string(),
+            goal: Some("test".to_string()),
             variant: "default".to_string(),
             target: "linux-x86_64".to_string(),
             host: "linux-x86_64".to_string(),
@@ -615,6 +634,27 @@ mod tests {
         assert!(summary.contains("integration: ✗"));
     }
 
+    /// Manifests that stored the operation as `goal` (schema < 7) are not read.
+    #[test]
+    fn manifest_with_an_operation_as_goal_is_rejected() {
+        let v6 = r#"{
+            "build_id": "old-build",
+            "goal": "test_workspace",
+            "goal_name": "test",
+            "variant": "default",
+            "target": "linux-x86_64",
+            "host": "linux-x86_64",
+            "operations": [],
+            "environment": {},
+            "success": false,
+            "duration_ms": 42,
+            "created_at": "2025-01-15T10:30:00Z",
+            "schema_version": 6
+        }"#;
+
+        assert!(serde_json::from_str::<ReplayManifest>(v6).is_err());
+    }
+
     /// Manifests written before runs had a target (schema < 5) are not read:
     /// the run directory is then treated like one without a manifest.
     #[test]
@@ -638,7 +678,7 @@ mod tests {
     fn running_stub_reports_running() {
         let stub = ReplayManifest::running(
             "b-1",
-            "test",
+            &Request::Operation("test".into()),
             "default",
             &BuildPlatform::native(crate::vendor::protocol::platform::Platform::parse("linux-x86_64").unwrap()),
             true,
@@ -646,6 +686,7 @@ mod tests {
         );
 
         assert_eq!(stub.run_status(), RunStatus::Running);
+        assert_eq!((stub.goal.as_deref(), stub.requested()), (None, Some("test")));
         assert!(stub.interactive);
         assert!(!stub.success);
         assert_eq!(stub.created_at, "1970-01-01T00:00:00+00:00");

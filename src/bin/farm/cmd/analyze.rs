@@ -32,15 +32,16 @@ pub(crate) fn handle_analyze_run(
     // Find the goal operation, as in a normal run: a `[goal]` entry maps
     // the goal to its operation; an operation label runs with a warning,
     // unless --goals-only.
-    let label = crate::cmd::goal::resolve(
+    let request = crate::cmd::goal::resolve(
         &plan.goals,
         |label| plan.operations.iter().any(|op| op.label == label),
         goal,
         args.goals_only,
     )?;
+    // TODO(ADR 0004 step 3): analyze every operation of a goal's list.
     let operation = plan.operations
         .iter()
-        .find(|op| op.label == label)
+        .find(|op| request.operations().first() == Some(&op.label))
         .ok_or(format!("Goal '{}' not found in Farmfile", goal))?;
     
     // Determine what patterns to track

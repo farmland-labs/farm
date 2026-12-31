@@ -41,7 +41,7 @@ impl Executor {
         env: &CapturedEnv,
     ) -> Result<Before, String> {
         let label = stage.label.as_str();
-        let requested = label == exec_ctx.goal;
+        let requested = exec_ctx.request.operations().iter().any(|op| op == label);
 
         // `--no-effects` refuses before anything (not even the probe) runs.
         if let Decision::Refuse(msg) = decide(label, exec_ctx.effects, State::Unsatisfied(Unsatisfied::NoRecord)) {

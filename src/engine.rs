@@ -21,6 +21,7 @@ use crate::cache::{CacheLookup, CacheResult, KeyScope, compute_operation_key, ha
 use crate::target::BuildPlatform;
 use crate::vendor::parse::pattern::expand_target;
 use crate::manifest::ReplayManifest;
+use crate::request::Request;
 use crate::retention::{self, RetentionPolicy};
 use crate::work_hash::compute_work_hash;
 use crate::write_farm_notice;
@@ -30,17 +31,14 @@ use crate::profile::{RunProfile, Selection};
 
 mod effect;
 
-/// How to run a plan, beyond goal, variant and platform.
+/// How to run a plan, beyond request, variant and platform.
 #[derive(Debug, Clone, Default)]
 pub struct RunOptions<'a> {
-    /// The goal as requested, when it maps to an operation of another name;
-    /// for messages only.
-    pub goal_name: Option<&'a str>,
     /// Suppress task output on stdout.
     pub silent: bool,
     /// Where logs go: `file`, `file-split`, `stdout` or `none`.
     pub log_output: &'a str,
-    /// Run only the goal, without its dependencies (`--only`).
+    /// Run only the requested operations, without their dependencies (`--only`).
     pub skip_deps: bool,
     pub split_streams: bool,
     /// `--no-cache`: no cache lookups, effect records ignored.
@@ -59,7 +57,8 @@ pub struct RunOptions<'a> {
 
 /// Execution context for a build run
 pub struct ExecutionContext {
-    pub goal: String,
+    /// The goal, or the operation run directly
+    pub request: Request,
     pub variant: String,
     /// Target platform of this run and the host it runs on
     pub platform: BuildPlatform,
@@ -161,10 +160,10 @@ impl Executor {
         }
     }
 
-    /// Execute a plan for a specific goal, variant and target platform.
+    /// Execute a plan for a specific request, variant and target platform.
     /// `platform` comes from [`crate::target::select`].
-    pub fn execute_plan(&self, plan: &Plan, goal: &str, variant: &str, platform: &BuildPlatform, opts: &RunOptions<'_>) -> Result<ExecutionResult, String> {
-        let RunOptions { goal_name, silent, log_output, skip_deps, split_streams, no_cache, clear_cache, interactive, build_id, effects, profile } = *opts;
+    pub fn execute_plan(&self, plan: &Plan, request: &Request, variant: &str, platform: &BuildPlatform, opts: &RunOptions<'_>) -> Result<ExecutionResult, String> {
+        let RunOptions { silent, log_output, skip_deps, split_streams, no_cache, clear_cache, interactive, build_id, effects, profile } = *opts;
         let profile = profile.cloned().unwrap_or_default();
         // Mask secret values in everything farm prints and logs from here
         // on (farm ADR 0003 §6).
@@ -229,12 +228,12 @@ impl Executor {
         let effective_build_id = build_id
             .map(|s| s.to_string())
             .or_else(|| std::env::var("FARM_BUILD_ID").ok())
-            .unwrap_or_else(|| generate_build_id(goal));
-        // The build id names a directory under `.farm/run/`; goal and variant
+            .unwrap_or_else(|| generate_build_id(request.name()));
+        // The build id names a directory under `.farm/run/`; requested name and variant
         // name the log file.
         use crate::vendor::protocol::ident;
         ident::validate_build_id(&effective_build_id).map_err(|e| e.to_string())?;
-        ident::validate_name("goal", goal).map_err(|e| e.to_string())?;
+        ident::validate_name("goal", request.name()).map_err(|e| e.to_string())?;
         ident::validate_name("variant", variant).map_err(|e| e.to_string())?;
         // The target names the log file too; a platform name is a plain name.
         let target = platform.target.to_string();
@@ -246,18 +245,17 @@ impl Executor {
         // Stub manifest, so an in-flight run is discoverable and a crashed one is
         // distinguishable from a running one. Rewritten in full at completion.
         // Best-effort: failing to write it must not abort the build.
-        if let Err(e) = ReplayManifest::running(&effective_build_id, goal, variant, platform, interactive, start_time)
-            .with_goal_name(goal_name)
+        if let Err(e) = ReplayManifest::running(&effective_build_id, request, variant, platform, interactive, start_time)
             .write_to(&run_dir)
         {
             warn!(error = %e, "Failed to write run-start manifest");
         }
 
-        // Prune older runs of this goal + variant + target. Runs *after* the stub above,
+        // Prune older runs of this request + variant + target. Runs *after* the stub above,
         // so the run about to execute is protected by its own `running` status.
         // Housekeeping failures are logged, never fatal.
         let policy = RetentionPolicy::default();
-        let pruned = retention::prune(&farm_dir, goal, variant, &target, &policy);
+        let pruned = retention::prune(&farm_dir, request, variant, &target, &policy);
         let orphans = retention::prune_orphans(&farm_dir, &policy);
         let removed = pruned.removed.len() + orphans.removed.len();
         if removed > 0 {
@@ -268,10 +266,10 @@ impl Executor {
         }
 
         // Create build logger
-        let logger = BuildLogger::new(&log_dir, goal_name, goal, variant, &target, log_mode)?;
+        let logger = BuildLogger::new(&log_dir, request, variant, &target, log_mode)?;
 
         let mut exec_ctx = ExecutionContext {
-            goal: goal.to_string(),
+            request: request.clone(),
             variant: variant.to_string(),
             platform: platform.clone(),
             workspace: self.workspace.clone(),
@@ -293,13 +291,13 @@ impl Executor {
             build_id: effective_build_id.clone(),
         };
 
-        info_icon!("🎬", goal = %goal_name.unwrap_or(goal), operation = %goal, variant = %variant, target = %platform.target, host = %platform.host, skip_deps = %skip_deps, "Run started");
+        info_icon!("🎬", goal = %request.goal().unwrap_or("-"), operations = %request.operations().join(","), variant = %variant, target = %platform.target, host = %platform.host, skip_deps = %skip_deps, "Run started");
         
-        // Find stages that match the goal and variant
-        let execution_order = self.resolve_execution_order(plan, goal, variant, skip_deps)?;
+        // Find the stages the request needs
+        let execution_order = self.resolve_execution_order(plan, request.operations(), skip_deps)?;
         
         if execution_order.is_empty() {
-            return Err(format!("No stages found for goal '{}' with variant '{}'", goal, variant));
+            return Err(format!("No stages found for '{}' with variant '{}'", request.name(), variant));
         }
 
         info!(order = ?execution_order.iter().map(|s| &s.label).collect::<Vec<_>>(), "Operations to run");
@@ -399,7 +397,7 @@ impl Executor {
         
         let manifest = ReplayManifest::from_execution(
             &effective_build_id,
-            goal,
+            request,
             variant,
             platform,
             &result,
@@ -407,8 +405,7 @@ impl Executor {
             &self.workspace,
             interactive,
             start_time,
-        )
-        .with_goal_name(goal_name);
+        );
         
         // Write manifest.json
         if let Err(e) = manifest.write_to(&exec_ctx.run_dir) {
@@ -416,13 +413,16 @@ impl Executor {
         }
         
         // Write work.json for replay command compatibility
-        let work_json = serde_json::json!({
+        let mut work_json = serde_json::json!({
             "build_id": effective_build_id,
-            "goal": goal,
+            "requested_operations": request.operations(),
             "variant": variant,
             "target": target,
             "host": platform.host.to_string(),
         });
+        if let Some(goal) = request.goal() {
+            work_json["goal"] = goal.into();
+        }
         let work_path = exec_ctx.run_dir.join("work.json");
         if let Err(e) = crate::private_fs::write_private(&work_path, serde_json::to_string_pretty(&work_json).unwrap_or_default()) {
             error!(error = %e, "Failed to write work.json");
@@ -430,28 +430,30 @@ impl Executor {
 
         Ok(result)
     }
-    /// Resolve the execution order for stages based on dependencies
-    fn resolve_execution_order(&self, plan: &Plan, goal: &str, _variant: &str, skip_deps: bool) -> Result<Vec<Stage>, String> {
-        // Find the goal stage (variants are no longer used for filtering)
-        let target_stage = plan.stages.iter()
-            .find(|stage| stage.label == goal);
-
-        if target_stage.is_none() {
-            return Err(format!("Goal '{}' not found", goal));
-        }
-
-        // If skip_deps is true, only return the goal stage
-        if skip_deps {
-            return Ok(vec![target_stage.unwrap().clone()]);
+    /// Resolve the execution order for the requested operations based on
+    /// dependencies
+    ///
+    /// TODO(ADR 0004 step 3): keep the order of the goal's list.
+    fn resolve_execution_order(&self, plan: &Plan, operations: &[String], skip_deps: bool) -> Result<Vec<Stage>, String> {
+        // Find the requested stages (variants are no longer used for filtering)
+        if let Some(missing) = operations.iter().find(|label| !plan.stages.iter().any(|stage| stage.label == **label)) {
+            return Err(format!("Operation '{}' not found", missing));
         }
 
         // Use the plan's graph to get topological order
         let topo_order = toposort(plan.get_graph(), None)
             .map_err(|_| "Circular dependency detected in plan")?;
 
-        // Collect all stages that need to be executed (goal and its dependencies)
+        // Collect all stages that need to be executed (the requested ones and,
+        // unless skip_deps is true, their dependencies)
         let mut required_stages = HashSet::new();
-        self.collect_required_stages(plan, goal, &mut required_stages);
+        for label in operations {
+            if skip_deps {
+                required_stages.insert(label.clone());
+            } else {
+                self.collect_required_stages(plan, label, &mut required_stages);
+            }
+        }
 
         // Filter topological order to only include required stages
         let mut execution_order = Vec::new();
@@ -555,7 +557,12 @@ impl Executor {
             env.map.insert(key.clone().into(), value.clone().into());
         }
         env.map.insert("FARM_VARIANT".into(), exec_ctx.variant.clone().into());
-        env.map.insert("FARM_GOAL".into(), exec_ctx.goal.clone().into());
+        // Without a goal (an operation run directly) the caller's own
+        // FARM_GOAL must not reach the operation either.
+        match exec_ctx.request.goal() {
+            Some(goal) => env.map.insert("FARM_GOAL".into(), goal.into()),
+            None => env.map.remove(&std::ffi::OsString::from("FARM_GOAL")),
+        };
         for (key, value) in exec_ctx.platform.env() {
             env.map.insert(key.into(), value.into());
         }
@@ -906,23 +913,23 @@ fn saved_ms(work_ms: Option<u64>, check_ms: u64) -> Option<i64> {
 }
 
 /// Generate the per-run build ID used when neither `--build-id` nor
-/// `FARM_BUILD_ID` supplies one: `{goal}-{timestamp}-{suffix}`.
+/// `FARM_BUILD_ID` supplies one: `{requested}-{timestamp}-{suffix}`.
 ///
-/// The goal keeps the directory recognisable while poking around by hand; the
+/// The requested name keeps the directory recognisable while poking around by hand; the
 /// millisecond timestamp keeps it sortable; the UUIDv7 tail rules out collisions
 /// between runs of the same goal started in the same millisecond. Ordering is
 /// still taken from manifest metadata, never from this name — the format stays
 /// free to change (ADR 0001).
-fn generate_build_id(goal: &str) -> String {
+fn generate_build_id(requested: &str) -> String {
     let ts = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3f");
     let uuid = uuid::Uuid::now_v7().simple().to_string();
-    format!("{}-{}Z-{}", build_id_prefix(goal), ts, &uuid[uuid.len() - 6..])
+    format!("{}-{}Z-{}", build_id_prefix(requested), ts, &uuid[uuid.len() - 6..])
 }
 
-/// The goal as a build-id prefix: ASCII letters, digits, `_` and `-` only,
+/// The requested name as a build-id prefix: ASCII letters, digits, `_` and `-` only,
 /// starting with a letter or digit (see `ident::validate_build_id`).
-fn build_id_prefix(goal: &str) -> String {
-    let ascii: String = goal
+fn build_id_prefix(requested: &str) -> String {
+    let ascii: String = requested
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .take(64)
