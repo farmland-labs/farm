@@ -104,18 +104,7 @@ impl Plan {
             name: goal.cloned().unwrap_or_else(|| label.to_string()),
             is_goal: goal.is_some(),
             operation: goal.filter(|g| g.as_str() != label).map(|_| label.to_string()),
-            flags: {
-                // Effects are never cached, so their io flags would mislead.
-                let io = match stage.map(|s| (s.effect, s.probe.is_some(), !s.inputs.is_empty(), !s.outputs.is_empty())) {
-                    Some((true, true, ..)) => "ep",
-                    Some((true, false, ..)) => "e",
-                    Some((_, _, true, true)) => "io",
-                    Some((_, _, true, false)) => "i-",
-                    Some((_, _, false, true)) => "-o",
-                    _ => "",
-                };
-                format!("{io}{}", if seen { "*" } else { "" })
-            },
+            flags: format!("{}{}", stage.map_or("", |s| s.flags()), if seen { "*" } else { "" }),
             help: stage.and_then(|s| s.help.clone()),
             commands,
         });

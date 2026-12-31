@@ -31,6 +31,21 @@ pub struct Stage {
 
 impl Stage {
 
+    /// What the operation declares, as `farm plan` and the table after a run
+    /// show it: `io`, `i-`, `-o` for `input:`/`output:`, `e`/`ep` for an
+    /// effect without/with a probe, empty for none of these. Effects are
+    /// never cached, so their input and output would mislead.
+    pub fn flags(&self) -> &'static str {
+        match (self.effect, self.probe.is_some(), !self.inputs.is_empty(), !self.outputs.is_empty()) {
+            (true, true, ..) => "ep",
+            (true, false, ..) => "e",
+            (_, _, true, true) => "io",
+            (_, _, true, false) => "i-",
+            (_, _, false, true) => "-o",
+            _ => "",
+        }
+    }
+
     /// `get_depends` returns the dependencies of this stage.
     pub fn get_depends(&self) -> Vec<String> {
         self.depends.clone()

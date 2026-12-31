@@ -120,7 +120,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     crate::cmd::farmfile::set_strict(args.strict);
     
     // 3. Initialize logging
-    // In interactive terminals, suppress logs unless RUST_LOG is explicitly set or --verbose
+    // The run's own output (`farm::outln!`) already tells what happens, so
+    // log events are opt-in with RUST_LOG or --verbose; without a terminal
+    // (CI, pipes) warnings and errors still show.
     let is_interactive = std::io::IsTerminal::is_terminal(&std::io::stderr());
     let rust_log_set = std::env::var("RUST_LOG").is_ok();
     
@@ -134,8 +136,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Errors/warnings are shown via eprintln, not tracing
         farm::vendor::log::init_with_default("off");
     } else {
-        // Non-interactive (CI/piped) - show info logs
-        farm::vendor::log::init_with_default("farm=info,warn");
+        farm::vendor::log::init_with_default("warn");
     }
     report_dotenv(&dotenv_report);
 

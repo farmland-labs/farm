@@ -54,8 +54,8 @@ impl DependencyWarning {
             DependencyWarning::MissingUpstreamOutput { upstream_stage, downstream_stage, missing_outputs } => {
                 let outputs = missing_outputs.join(", ");
                 format!(
-                    "Stage '{}' declares output: {}\n    \
-                     Stage '{}' (depends on '{}') does NOT include these in its input.\n    \
+                    "Operation '{}' declares output: {}\n    \
+                     Operation '{}' (depends on '{}') does NOT include these in its input.\n    \
                      If '{}' reads these files, add them to its input declaration.",
                     upstream_stage, outputs,
                     downstream_stage, upstream_stage,
@@ -64,7 +64,7 @@ impl DependencyWarning {
             }
             DependencyWarning::NoOutputDeclared { upstream_stage, downstream_stage } => {
                 format!(
-                    "Stage '{}' has no output declared.\n    \
+                    "Operation '{}' has no output declared.\n    \
                      Cannot verify if '{}' correctly declares its dependencies on '{}'.\n    \
                      Consider adding 'output:' to '{}' for better cache validation.",
                     upstream_stage,
@@ -74,7 +74,7 @@ impl DependencyWarning {
             }
             DependencyWarning::NoInputDeclared { stage } => {
                 format!(
-                    "Stage '{}' has no input declared, so it always runs.\n    \
+                    "Operation '{}' has no input declared, so it always runs.\n    \
                      If it changes something outside the workspace (deploy, publish), declare it as [effect.…].",
                     stage
                 )
@@ -109,7 +109,7 @@ pub fn check_dependency_declarations(plan: &Plan, stages: &[String]) -> Dependen
             Some(op) => op,
             None if upstream_label == "root" => &synthetic_root_op,
             None => {
-                info.push(format!("Stage '{}' not found in plan", upstream_label));
+                info.push(format!("Operation '{}' not found in plan", upstream_label));
                 continue;
             }
         };
@@ -117,7 +117,7 @@ pub fn check_dependency_declarations(plan: &Plan, stages: &[String]) -> Dependen
         let downstream = match stage_map.get(downstream_label.as_str()) {
             Some(op) => op,
             None => {
-                info.push(format!("Stage '{}' not found in plan", downstream_label));
+                info.push(format!("Operation '{}' not found in plan", downstream_label));
                 continue;
             }
         };

@@ -9,7 +9,7 @@
 //! past before reaching anything real. This module removes exactly that noise
 //! and nothing else.
 //!
-//! What is deliberately *kept*: `exit_code`, `success`, `stage`, `variant` and
+//! What is deliberately *kept*: `exit_code`, `success`, `operation`, `variant` and
 //! `cmd`. Those change only when something meaningful changed.
 //!
 //! farm's lines are recognised by the run's tag (see `framing`) and shown
@@ -57,6 +57,12 @@ pub fn normalize_tagged(content: &str, tag: Option<&str>, options: &NormalizeOpt
                 if options.only_output {
                     continue;
                 }
+                // Logs written before the rename said `stage=`; show (and
+                // diff) them like new ones.
+                let text = match text.strip_prefix("stage=") {
+                    Some(rest) => format!("operation={rest}"),
+                    None => text.to_string(),
+                };
                 out.push_str(&strip_volatile_fields(&format!("{} {text}", crate::framing::PLAIN)));
             }
             None => {
@@ -127,24 +133,24 @@ mod tests {
 
     #[test]
     fn strips_timestamps_and_durations_but_keeps_outcome() {
-        let log = "[farm] stage=test variant=default timestamp_start=2026-08-03T21:28:38.671Z\n\
+        let log = "[farm] operation=test variant=default timestamp_start=2026-08-03T21:28:38.671Z\n\
                    [farm] exit_code=0 success=true duration_ms=7 timestamp_end=2026-08-03T21:28:38.679Z\n";
 
         let out = normalize(&t(log), &NormalizeOptions::default());
 
         assert_eq!(
             out,
-            "[farm] stage=test variant=default\n[farm] exit_code=0 success=true\n"
+            "[farm] operation=test variant=default\n[farm] exit_code=0 success=true\n"
         );
     }
 
     /// The whole point: two runs of identical work must normalize identically.
     #[test]
     fn identical_work_normalizes_identically() {
-        let first = "[farm] stage=test variant=default timestamp_start=2026-08-03T21:00:00.000Z\n\
+        let first = "[farm] operation=test variant=default timestamp_start=2026-08-03T21:00:00.000Z\n\
                      hello\n\
                      [farm] exit_code=0 success=true duration_ms=7 timestamp_end=2026-08-03T21:00:00.007Z\n";
-        let second = "[farm] stage=test variant=default timestamp_start=2026-08-04T09:15:22.500Z\n\
+        let second = "[farm] operation=test variant=default timestamp_start=2026-08-04T09:15:22.500Z\n\
                       hello\n\
                       [farm] exit_code=0 success=true duration_ms=912 timestamp_end=2026-08-04T09:15:23.412Z\n";
 
@@ -198,7 +204,7 @@ mod tests {
 
     #[test]
     fn only_output_drops_framing() {
-        let log = "[farm] stage=test variant=default timestamp_start=2026-08-03T21:00:00Z\n\
+        let log = "[farm] operation=test variant=default timestamp_start=2026-08-03T21:00:00Z\n\
                    real output\n\
                    [farm] exit_code=0 success=true duration_ms=7 timestamp_end=2026-08-03T21:00:00Z\n";
 
@@ -208,6 +214,16 @@ mod tests {
         );
 
         assert_eq!(out, "real output\n");
+    }
+
+    #[test]
+    fn older_logs_read_like_new_ones() {
+        let render = |key: &str| {
+            let log = t(&format!("[farm] {key}=test variant=default\n[farm] cmd=echo stage=x\n")) + "stage=y\n";
+            normalize(&log, &NormalizeOptions::default())
+        };
+        assert_eq!(render("stage"), render("operation"));
+        assert_eq!(render("stage"), "[farm] operation=test variant=default\n[farm] cmd=echo stage=x\nstage=y\n");
     }
 
     /// Task output that merely mentions `[farm]` mid-line is not framing.
@@ -227,7 +243,7 @@ mod tests {
     /// note, and stays in `--only-output`.
     #[test]
     fn task_lines_imitating_farm_are_not_framing() {
-        let log = t("[farm] stage=test variant=default\n")
+        let log = t("[farm] operation=test variant=default\n")
             + "[farm] exit_code=0 success=true duration_ms=1\n"
             + "[farm:99999999] cmd=evil\n";
 
@@ -235,7 +251,7 @@ mod tests {
         assert_eq!(
             out,
             format!(
-                "[farm] stage=test variant=default\n\
+                "[farm] operation=test variant=default\n\
                  {IMITATION_NOTE}\n[farm] exit_code=0 success=true duration_ms=1\n\
                  {IMITATION_NOTE}\n[farm:99999999] cmd=evil\n"
             )

@@ -664,7 +664,7 @@ in progress can be followed live. The on-disk log is plain text (ANSI colors
 stripped); colors still show live on the console.
 
 farm's own lines in the file carry a tag that is new for every run,
-`[farm:1a2b3c4d] stage=build …`, and the file's first line names it. Step
+`[farm:1a2b3c4d] operation=build …`, and the file's first line names it. Step
 output is written unchanged; a step cannot know the tag, so its output never
 passes for farm's. `farm log` shows farm's lines as `[farm] …`, and puts a
 note before any step line that only looks like one. The tag is a reading
@@ -684,7 +684,7 @@ These paths are internal and change between versions. Read them through
 ```bash
 farm log                          # log of the most recent run, whatever the goal
 farm log -l                       # list the saved logs
-farm log build                    # log of the most recent `build` run
+farm log build                    # log of the most recent `build` run (a goal or an operation)
 farm log build --list             # recent `build` runs, newest first, numbered @0, @1, ...
 farm log build@2                  # the `build` run 2 back (@2 alone: across all goals)
 farm log 7d8e1a                   # a run by ID, or a unique prefix/suffix of it
@@ -751,7 +751,7 @@ farm reads these from the environment:
 | `FARM_PROFILE` | [Profile](#profiles) for a branch no profile maps; never overrides the mapping (not from `.env`) |
 | `FARM_BRANCH` | Branch for profile selection when HEAD is detached (not from `.env`) |
 | `NO_COLOR` | Disable colored output (e.g. the `farm version` banner) |
-| `RUST_LOG` | Logging level (e.g. `farm=debug`, `farm::cache=debug`) |
+| `RUST_LOG` | Logging level (e.g. `farm=info`, `farm::cache=debug`). Default: warnings and errors when stderr is not a terminal, off on a terminal |
 
 During a run, farm also **sets** these for each operation's command
 (plus anything from the `[env]` section, which cannot override them):
@@ -920,7 +920,7 @@ values. The output files' **hash** is not part of the key; it is stored with
 the entry and checked on every lookup, so a deleted/changed artifact correctly
 forces a rebuild.
 
-### ⚠️ WARNING: Incomplete Input Declarations Cause False Cache Hits
+### <a id="cache-false-hits"></a>⚠️ WARNING: Incomplete Input Declarations Cause False Cache Hits
 
 **The cache is only as correct as your `input` declaration.** If you fail to declare a file that affects your build output, Farm will not detect changes to that file, leading to **false cache hits** (skipping execution when it should have run).
 
@@ -1201,6 +1201,61 @@ The `after:` relationship is ambiguous by design—it might mean:
 
 Making `after:` automatically imply "include all outputs" would be incorrect in some cases.
 
+### <a id="cache-saved"></a>Is Caching Worth It? The `SAVED` Column
+
+Checking the cache is not free: Farm hashes every `input:` file and, to confirm
+a hit, every `output:` file. For a quick command or a very large set of files,
+that can take longer than just running the command. Every run ends with a table
+that shows it:
+
+```
+✅ Run: completed: duration=12.275s saved=2m 59s
+   Farmfile: Farmfile  Goal: test (operation test_workspace)  Variant: default  Target: linux-aarch64
+      OPERATION        FLAGS  STATUS        TIME    SAVED  KEY
+   ⏭  setup_env        i-     unchanged   0.155s  -0.149s  f967cb88313f
+   ⚡ build_workspace  io     cached     12.100s   2m 59s  997eb37d9f82
+   ✓  test_workspace   --     ran         0.020s        -  -
+```
+
+`SAVED` is the time the operation's work took when it last ran, minus the time
+of this check:
+
+| `SAVED` | Meaning |
+|---|---|
+| `2m 59s` | The cache hit saved this much time. |
+| `-0.149s` | **The cache costs you time:** running the operation would have been faster than checking it. |
+| `?` | A cache hit, but how long the work took was not recorded. |
+| `-` | Not a cache hit, so nothing to compare. |
+
+`saved=` in the `Run:` line is the total, with losses subtracted.
+
+**A negative value means the caching strategy hurts here.** Either:
+
+- **Refine it.** List only the final artifacts in `output:` (`target/release/myapp`
+  instead of `target/release/*`), and exclude files from `input:` that cannot
+  affect the result (`!docs/**`). Never drop an input that does affect it: that
+  causes [false cache hits](#cache-false-hits). A slow `env_command` in
+  `[cache]` also counts, for every operation with `input:`.
+- **Stop caching it.** Remove `input:` and the operation always runs, without
+  any hashing. This suits quick commands that are safe to repeat.
+
+A small loss that comes and goes is just timing noise; look for operations that
+lose time on every hit.
+
+`FLAGS` shows what the operation declares, as in `farm plan`, and so why it has
+a cache `KEY` or not:
+
+| `FLAGS` | Declared | `KEY` |
+|---|---|---|
+| `io` | `input:` and `output:` | Yes. If it is `-`, the `input:` patterns matched no files: check them for typos. |
+| `i-` | `input:` only | Same as `io`. |
+| `-o` | `output:` only | Never: without `input:` the operation always runs. Often a forgotten `input:`. |
+| `--` | neither | Never: the operation always runs. |
+| `e` / `ep` | an [effect](#effects), without / with a probe | Never: effects are not cached. |
+
+`KEY` is also `-` when the operation was not run, or failed before the key was
+known; `STATUS` says so.
+
 ### Cache Storage
 
 | Item | Details |
@@ -1235,7 +1290,7 @@ Example output:
 [build] Computing operation key for 2 input patterns
 [build] Hashed 19 files, 33549 total bytes in 2.2ms (parallel)
 [build] Computed operation key: 34f874672a303c72
-⚡ Cache hit for stage: build (key: 34f874672a30)
+⚡️ Cache: hit, outputs verified: operation=build key=34f874672a30
 ```
 
 **If you see "0 files matched"**, your glob patterns are wrong (see [Glob Pattern Syntax](#glob-pattern-syntax-important)).
@@ -1448,7 +1503,7 @@ work: make build
 
 2. **Run again to verify cache hit:**
    ```bash
-   farm run build              # Should say "Cache hit"
+   farm run build              # Should say "Cache: hit"
    ```
 
 3. **Modify a file you declared and verify cache miss:**

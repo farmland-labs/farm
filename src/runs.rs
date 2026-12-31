@@ -35,9 +35,15 @@ pub struct RunEntry {
 }
 
 impl RunEntry {
-    /// Goal this run executed, when known.
+    /// Operation this run executed, when known.
     pub fn goal(&self) -> Option<&str> {
         self.manifest.as_ref().map(|m| m.goal.as_str())
+    }
+
+    /// The name the run was requested by: its goal, or the operation when
+    /// that was run directly or has the same name.
+    pub fn requested(&self) -> Option<&str> {
+        self.manifest.as_ref().map(|m| m.goal_name.as_deref().unwrap_or(&m.goal))
     }
 
     /// Variant this run executed, when known.
@@ -180,9 +186,9 @@ pub fn list_runs(farm_dir: &Path) -> Vec<RunEntry> {
     runs
 }
 
-/// List runs for a goal (and optionally a variant), newest first.
+/// List runs of an operation (and optionally a variant), newest first.
 ///
-/// Runs with no readable manifest carry no goal, so they never match here.
+/// Runs with no readable manifest carry no operation, so they never match here.
 pub fn find_runs(farm_dir: &Path, goal: &str, variant: Option<&str>) -> Vec<RunEntry> {
     list_runs(farm_dir)
         .into_iter()
@@ -215,7 +221,7 @@ impl Selection {
 /// 1. an exact build ID;
 /// 2. `goal@N` / `@N`: N runs back within that goal / within all runs
 ///    (`@0` is the newest), as numbered by `farm log --list`;
-/// 3. a goal name: its newest run;
+/// 3. a goal or operation name: its newest run;
 /// 4. a unique prefix or suffix of a build ID, at least [`MIN_PARTIAL_ID`]
 ///    characters (the [`RunEntry::short_id`] shown by `--list`).
 ///
@@ -252,7 +258,7 @@ pub fn select(farm_dir: &Path, spec: Option<&str>, variant: Option<&str>) -> Res
         let scope = if goal.is_empty() {
             all
         } else {
-            let runs = goal_runs(&all, goal);
+            let runs = named_runs(&all, goal);
             if runs.is_empty() {
                 return Err(no_match(&all, goal));
             }
@@ -270,7 +276,7 @@ pub fn select(farm_dir: &Path, spec: Option<&str>, variant: Option<&str>) -> Res
     }
 
     // 3. Goal name.
-    let scope = goal_runs(&all, spec);
+    let scope = named_runs(&all, spec);
     if !scope.is_empty() {
         return Ok(Selection { scope, index: 0 });
     }
@@ -310,8 +316,17 @@ pub fn resolve(farm_dir: &Path, spec: &str, variant: Option<&str>) -> Option<Run
     select(farm_dir, Some(spec), variant).ok().map(|sel| sel.run().clone())
 }
 
-/// Runs of `goal`, newest first (`all` is already in that order).
-fn goal_runs(all: &[RunEntry], goal: &str) -> Vec<RunEntry> {
+/// Runs of the goal or operation `name`, newest first (`all` is already in
+/// that order). As in `farm run`, a goal wins over an operation of the same
+/// name; an operation's runs include those started through a goal.
+fn named_runs(all: &[RunEntry], name: &str) -> Vec<RunEntry> {
+    let is_goal = |run: &&RunEntry| run.goal() != Some(name) && run.requested() == Some(name);
+    let runs: Vec<_> = all.iter().filter(is_goal).cloned().collect();
+    if runs.is_empty() { operation_runs(all, name) } else { runs }
+}
+
+/// Runs of operation `goal`, newest first.
+fn operation_runs(all: &[RunEntry], goal: &str) -> Vec<RunEntry> {
     all.iter().filter(|run| run.goal() == Some(goal)).cloned().collect()
 }
 
@@ -323,17 +338,17 @@ fn scoped_to_goal(all: Vec<RunEntry>, pos: usize) -> Selection {
         return Selection { scope: vec![picked.clone()], index: 0 };
     };
     let id = picked.build_id.clone();
-    let scope = goal_runs(&all, goal);
+    let scope = operation_runs(&all, goal);
     let index = scope.iter().position(|run| run.build_id == id).unwrap_or(0);
     Selection { scope, index }
 }
 
 fn no_match(all: &[RunEntry], spec: &str) -> String {
-    let mut goals: Vec<&str> = all.iter().filter_map(|r| r.goal()).collect();
+    let mut goals: Vec<&str> = all.iter().flat_map(|r| [r.requested(), r.goal()]).flatten().collect();
     goals.sort_unstable();
     goals.dedup();
     format!(
-        "No run matches '{spec}' (not a goal, run index or build ID). Recorded goals: {}",
+        "No run matches '{spec}' (not a goal, operation, run index or build ID). Recorded: {}",
         goals.join(", ")
     )
 }
@@ -495,7 +510,31 @@ mod tests {
         let err = select_id(&farm_dir, "@x").unwrap_err();
         assert!(err.contains("Invalid run index"), "{err}");
         let err = select_id(&farm_dir, "nope@0").unwrap_err();
-        assert!(err.contains("Recorded goals: build, test"), "{err}");
+        assert!(err.contains("Recorded: build, test"), "{err}");
+    }
+
+    /// `test` is a goal for operation `test_workspace`: both names find it.
+    #[test]
+    fn select_by_goal_or_operation_name() {
+        let farm_dir = temp_farm_dir();
+        let write = |id: &str, operation: &str, goal: Option<&str>, at: &str| {
+            write_run(&farm_dir, id, operation, "default", at);
+            let dir = farm_dir.join("run").join(id);
+            ReplayManifest::read_from(&dir).unwrap().with_goal_name(goal).write_to(&dir).unwrap();
+        };
+        write("test_workspace-1-aaa111", "test_workspace", Some("test"), "2026-01-01T10:00:00+00:00");
+        write("test_workspace-2-bbb222", "test_workspace", Some("test"), "2026-01-01T11:00:00+00:00");
+        write("test_workspace-3-ccc333", "test_workspace", None, "2026-01-01T12:00:00+00:00");
+        // An operation that shares its name with the goal.
+        write("test-4-ddd444", "test", Some("unit"), "2026-01-01T13:00:00+00:00");
+
+        assert_eq!(select_id(&farm_dir, "test").unwrap(), "test_workspace-2-bbb222");
+        assert_eq!(select_id(&farm_dir, "test@1").unwrap(), "test_workspace-1-aaa111");
+        assert_eq!(select_id(&farm_dir, "test_workspace").unwrap(), "test_workspace-3-ccc333");
+        assert_eq!(select_id(&farm_dir, "test_workspace@2").unwrap(), "test_workspace-1-aaa111");
+        assert_eq!(select_id(&farm_dir, "unit").unwrap(), "test-4-ddd444");
+        let err = select_id(&farm_dir, "nope").unwrap_err();
+        assert!(err.contains("Recorded: test, test_workspace, unit"), "{err}");
     }
 
     #[test]

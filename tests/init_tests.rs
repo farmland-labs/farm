@@ -56,7 +56,7 @@ fn example_deploy_uses_its_probe() {
         args.extend_from_slice(extra);
         let out = farm(dir.path(), &args);
         ok(&out);
-        String::from_utf8_lossy(&out.stdout).contains("already done (probe)")
+        String::from_utf8_lossy(&out.stdout).contains("by=probe")
     };
 
     assert!(!deploy(&[]), "first run deploys");

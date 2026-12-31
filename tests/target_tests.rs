@@ -193,7 +193,7 @@ fn target_paths_and_cache_key() {
 
     let again = farm(ws.path(), &["run", "build"]);
     assert!(again.status.success());
-    assert!(stdout(&again).contains("Cache hit") && !stdout(&again).contains("BUILT"), "{}", stdout(&again));
+    assert!(stdout(&again).contains("Cache: hit") && !stdout(&again).contains("BUILT"), "{}", stdout(&again));
 }
 
 #[test]

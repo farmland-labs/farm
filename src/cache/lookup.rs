@@ -24,6 +24,8 @@ pub enum CacheResult {
         /// Content hash of the cached outputs; `None` when the operation
         /// declares no outputs (see [`CacheEntry::content_hash`]).
         content_hash: Option<String>,
+        /// How long the work took when it last ran, when recorded.
+        duration_ms: Option<u64>,
         /// Parcel reference for retrieving outputs
         parcel_ref: Option<String>,
     },
@@ -107,6 +109,7 @@ impl CacheLookup {
                 CacheResult::Hit {
                     operation_key: operation_key.clone(),
                     content_hash: entry.content_hash.clone(),
+                    duration_ms: entry.duration_ms,
                     parcel_ref: entry.parcel_ref.clone(),
                 }
             }

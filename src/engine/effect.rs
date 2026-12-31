@@ -11,7 +11,7 @@ use crate::effect::{
 use crate::env::CapturedEnv;
 use crate::stage::Stage;
 use crate::task::Context;
-use crate::vendor::log::{error, info, info_icon, warn};
+use crate::vendor::log::{info, info_icon, warn};
 
 use super::{ExecutionContext, Executor};
 
@@ -75,7 +75,7 @@ impl Executor {
         Ok(match decide(label, exec_ctx.effects, state) {
             Decision::Skip(by) => {
                 let how = if by == EffectResult::SatisfiedByProbe { "probe" } else { "record" };
-                crate::outln!("⏭️  Effect '{}' is already done ({}), skipping", label, how);
+                crate::outln!("⏭️  Effect: already done, skipping: effect={} by={}", label, how);
                 if by == EffectResult::SatisfiedByRecord {
                     // Like a cache hit; the record cannot see a rollback
                     // done outside farm.
@@ -86,21 +86,21 @@ impl Executor {
                         crate::errln!("⚠️  {}", crate::plan::no_input_hint(label));
                     }
                 }
-                info_icon!("⏭", stage = %label, by = how, "Effect already done");
+                info_icon!("⏭", operation = %label, by = how, "Effect already done");
                 Before::Done(by, None)
             }
             Decision::Run(why) => {
                 if !requested {
-                    crate::outln!("▶️  Running effect '{}': {}", label, why.reason());
+                    crate::outln!("▶️  Effect: running: effect={} reason=\"{}\"", label, why.reason());
                 }
-                info!(stage = %label, reason = why.reason(), "Running effect");
+                info!(operation = %label, reason = why.reason(), "Running effect");
                 // farm cannot synchronize separate runs; point it out where
                 // runs happen in parallel (pipelines, CI). `farm plan`
                 // always shows it.
                 if !exec_ctx.interactive {
                     if let Some(hint) = exec_ctx.shared_effects.get(label) {
                         crate::errln!("⚠️  {}", hint);
-                        warn!(stage = %label, "Effect shared by several goals");
+                        info!(operation = %label, "Effect shared by several goals");
                     }
                 }
                 // From here until the record is written, the effect's state
@@ -131,8 +131,8 @@ impl Executor {
                     "effect '{}' ran, but its probe reports the system is not in the expected state",
                     stage.label
                 );
-                crate::errln!("❌ {}", msg);
-                error!(stage = %stage.label, "{}", msg);
+                crate::errln!("❌  {}", msg);
+                info!(operation = %stage.label, "{}", msg);
                 return Ok(false);
             }
         }
@@ -152,8 +152,8 @@ impl Executor {
         // The effect already happened: a lost record only means it counts
         // as not done next time.
         match records(exec_ctx).and_then(|store| store.insert(record)) {
-            Ok(()) => info!(stage = %stage.label, key = %key.key.short(), "Effect record written"),
-            Err(e) => warn!(stage = %stage.label, error = %e, "Failed to write effect record"),
+            Ok(()) => info!(operation = %stage.label, key = %key.key.short(), "Effect record written"),
+            Err(e) => warn!(operation = %stage.label, error = %e, "Failed to write effect record"),
         }
         Ok(true)
     }
@@ -192,7 +192,7 @@ impl Executor {
         if let Some(k) = key {
             env.map.insert("FARM_EFFECT_KEY".into(), k.key.key.clone().into());
         }
-        crate::outln!("🔎 Probing effect: {}", stage.label);
+        crate::outln!("🔎  Effect: probing: effect={}", stage.label);
         exec_ctx.logger.write_task_header(&format!("[probe] {}", probe.label()))?;
         exec_ctx.logger.begin_output()?;
         let ctx = Context {
@@ -204,7 +204,7 @@ impl Executor {
             log: Some(exec_ctx.logger.stream()),
         };
         let answer = run_probe(&stage.label, probe, &ctx)?;
-        info!(stage = %stage.label, satisfied = answer == ProbeAnswer::Satisfied, "Probe finished");
+        info!(operation = %stage.label, satisfied = answer == ProbeAnswer::Satisfied, "Probe finished");
         Ok(answer)
     }
 }
@@ -219,6 +219,6 @@ fn records(exec_ctx: &mut ExecutionContext) -> Result<&mut RecordStore, String> 
 
 fn refuse(msg: String) -> Before {
     crate::errln!("❌ {}", msg);
-    error!("{}", msg);
+    info!("{}", msg);
     Before::Done(EffectResult::Refused, Some(msg))
 }

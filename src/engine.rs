@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::SystemTime;
 
 use petgraph::algo::toposort;
-use crate::vendor::log::{info, error, debug, warn, info_icon, error_icon};
+use crate::vendor::log::{info, error, debug, warn, info_icon};
 
 use crate::plan::Plan;
 use crate::stage::Stage;
@@ -33,6 +33,9 @@ mod effect;
 /// How to run a plan, beyond goal, variant and platform.
 #[derive(Debug, Clone, Default)]
 pub struct RunOptions<'a> {
+    /// The goal as requested, when it maps to an operation of another name;
+    /// for messages only.
+    pub goal_name: Option<&'a str>,
     /// Suppress task output on stdout.
     pub silent: bool,
     /// Where logs go: `file`, `file-split`, `stdout` or `none`.
@@ -101,6 +104,10 @@ pub struct StageResult {
     pub cache_key: Option<String>,
     /// Whether this stage was a cache hit (skipped execution)
     pub cache_hit: bool,
+    /// On a cache hit: the time the work took when it last ran, less the
+    /// time of this check. Negative when running it would have been
+    /// cheaper; `None` when that time was not recorded (or no cache hit).
+    pub saved_ms: Option<i64>,
     /// 6-hex-char operation identity hash. Computed from the
     /// Farmfile-declared shape; stable across runs.
     pub work_hash: String,
@@ -126,6 +133,9 @@ pub struct ExecutionResult {
     /// cancelled run is never successful.
     pub cancelled: Option<i32>,
     pub executed_stages: Vec<StageResult>,
+    /// Operations of this run that never started, in execution order,
+    /// because an earlier one failed or the run was cancelled.
+    pub not_run: Vec<String>,
     pub total_duration_ms: u64,
 }
 
@@ -154,7 +164,7 @@ impl Executor {
     /// Execute a plan for a specific goal, variant and target platform.
     /// `platform` comes from [`crate::target::select`].
     pub fn execute_plan(&self, plan: &Plan, goal: &str, variant: &str, platform: &BuildPlatform, opts: &RunOptions<'_>) -> Result<ExecutionResult, String> {
-        let RunOptions { silent, log_output, skip_deps, split_streams, no_cache, clear_cache, interactive, build_id, effects, profile } = *opts;
+        let RunOptions { goal_name, silent, log_output, skip_deps, split_streams, no_cache, clear_cache, interactive, build_id, effects, profile } = *opts;
         let profile = profile.cloned().unwrap_or_default();
         // Mask secret values in everything farm prints and logs from here
         // on (farm ADR 0003 §6).
@@ -237,6 +247,7 @@ impl Executor {
         // distinguishable from a running one. Rewritten in full at completion.
         // Best-effort: failing to write it must not abort the build.
         if let Err(e) = ReplayManifest::running(&effective_build_id, goal, variant, platform, interactive, start_time)
+            .with_goal_name(goal_name)
             .write_to(&run_dir)
         {
             warn!(error = %e, "Failed to write run-start manifest");
@@ -257,7 +268,7 @@ impl Executor {
         }
 
         // Create build logger
-        let logger = BuildLogger::new(&log_dir, goal, variant, &target, log_mode)?;
+        let logger = BuildLogger::new(&log_dir, goal_name, goal, variant, &target, log_mode)?;
 
         let mut exec_ctx = ExecutionContext {
             goal: goal.to_string(),
@@ -282,7 +293,7 @@ impl Executor {
             build_id: effective_build_id.clone(),
         };
 
-        info_icon!("🎬", goal = %goal, variant = %variant, target = %platform.target, host = %platform.host, skip_deps = %skip_deps, "Starting execution");
+        info_icon!("🎬", goal = %goal_name.unwrap_or(goal), operation = %goal, variant = %variant, target = %platform.target, host = %platform.host, skip_deps = %skip_deps, "Run started");
         
         // Find stages that match the goal and variant
         let execution_order = self.resolve_execution_order(plan, goal, variant, skip_deps)?;
@@ -291,7 +302,7 @@ impl Executor {
             return Err(format!("No stages found for goal '{}' with variant '{}'", goal, variant));
         }
 
-        info!(order = ?execution_order.iter().map(|s| &s.label).collect::<Vec<_>>(), "Execution order");
+        info!(order = ?execution_order.iter().map(|s| &s.label).collect::<Vec<_>>(), "Operations to run");
 
         // `requires_host:` is a check before anything runs, not a filter.
         crate::target::check_requires_host(&execution_order, &platform.host)?;
@@ -318,22 +329,41 @@ impl Executor {
         let mut executed_stages = Vec::new();
         let mut overall_success = true;
 
-        for stage in execution_order {
+        for stage in &execution_order {
             if crate::lifecycle::cancelled().is_some() {
                 overall_success = false;
                 break;
             }
-            let stage_result = self.execute_stage(&stage, &mut exec_ctx)?;
+            let stage_start = SystemTime::now();
+            // An error of farm itself (a probe that cannot answer, an
+            // unreadable input) fails the operation like a failed task, so
+            // the run still ends with its manifest and the full table.
+            let stage_result = self.execute_stage(stage, &mut exec_ctx).unwrap_or_else(|e| {
+                crate::errln!("❌  Operation: failed: operation={}: {}", stage.label, e);
+                StageResult {
+                    stage_label: stage.label.clone(),
+                    variant: variant.to_string(),
+                    success: false,
+                    duration_ms: stage_start.elapsed().unwrap_or_default().as_millis() as u64,
+                    task_results: vec![],
+                    cache_key: None,
+                    cache_hit: false,
+                    saved_ms: None,
+                    work_hash: compute_work_hash(stage),
+                    effect: None,
+                }
+            });
             
             if !stage_result.success {
                 overall_success = false;
-                error!(stage = %stage.label, "Stage failed, stopping execution");
+                info!(operation = %stage.label, "Operation failed, stopping the run");
                 executed_stages.push(stage_result);
                 break;
             }
             
             executed_stages.push(stage_result);
         }
+        let not_run = execution_order[executed_stages.len()..].iter().map(|s| s.label.clone()).collect();
 
         // Flush log files
         exec_ctx.logger.flush()?;
@@ -345,20 +375,21 @@ impl Executor {
         let cancelled = crate::lifecycle::cancelled();
         if let Some(sig) = cancelled {
             overall_success = false;
-            error!(signal = crate::lifecycle::signal_name(sig), "Run cancelled");
+            info!(signal = crate::lifecycle::signal_name(sig), "Run cancelled");
         }
 
         let result = ExecutionResult {
             success: overall_success,
             cancelled,
             executed_stages,
+            not_run,
             total_duration_ms: total_duration,
         };
 
         if result.success {
-            info_icon!("🎯", duration_ms = result.total_duration_ms, "Execution completed successfully");
+            info_icon!("🎯", duration_ms = result.total_duration_ms, "Run completed");
         } else {
-            error_icon!("❌", duration_ms = result.total_duration_ms, "Execution failed");
+            info_icon!("❌", duration_ms = result.total_duration_ms, "Run failed");
         }
         
         // Generate replay manifest
@@ -376,7 +407,8 @@ impl Executor {
             &self.workspace,
             interactive,
             start_time,
-        );
+        )
+        .with_goal_name(goal_name);
         
         // Write manifest.json
         if let Err(e) = manifest.write_to(&exec_ctx.run_dir) {
@@ -583,6 +615,7 @@ impl Executor {
                         task_results: vec![],
                         cache_key: None,
                         cache_hit: false,
+                        saved_ms: None,
                         work_hash,
                         effect: Some(result),
                     });
@@ -612,10 +645,10 @@ impl Executor {
                     // Check cache
                     let cache_result = exec_ctx.cache.lookup(&key);
                     
-                    if let CacheResult::Hit { operation_key, content_hash: None, .. } = &cache_result {
+                    if let CacheResult::Hit { operation_key, content_hash: None, duration_ms: work_ms, .. } = &cache_result {
                         if outputs.is_empty() {
-                            crate::outln!("⏭️  Inputs unchanged, skipping operation: {} (key: {})", stage.label, operation_key.short());
-                            info_icon!("⏭", stage = %stage.label, key = %operation_key.short(), "Inputs unchanged since last successful run");
+                            crate::outln!("⏭️  Cache: inputs unchanged, skipping: operation={} key={}", stage.label, operation_key.short());
+                            info_icon!("⏭", operation = %stage.label, key = %operation_key.short(), "Inputs unchanged since last successful run");
                             let stage_duration = stage_start.elapsed()
                                 .map_err(|e| format!("Failed to calculate stage duration: {}", e))?
                                 .as_millis() as u64;
@@ -627,18 +660,19 @@ impl Executor {
                                 task_results: vec![],  // No tasks executed (inputs unchanged)
                                 cache_key: Some(operation_key.short().to_string()),
                                 cache_hit: true,
+                                saved_ms: saved_ms(*work_ms, stage_duration),
                                 work_hash: work_hash.clone(),
                                 effect: None,
                             });
                         }
                     }
-                    if let CacheResult::Hit { operation_key, content_hash: Some(content_hash), .. } = &cache_result {
+                    if let CacheResult::Hit { operation_key, content_hash: Some(content_hash), duration_ms: work_ms, .. } = &cache_result {
                         // Verify outputs exist and match stored hash
                         match hash_file_patterns(&exec_ctx.workspace, &outputs, &stage.label) {
                             Ok(Some(current_hash)) if current_hash == *content_hash => {
                                 // Cache hit - outputs verified!
-                                crate::outln!("⚡️ Cache hit for operation: {} (key: {})", stage.label, operation_key.short());
-                                info_icon!("⚡", stage = %stage.label, key = %operation_key.short(), "Cache hit - outputs verified");
+                                crate::outln!("⚡️  Cache: hit, outputs verified: operation={} key={}", stage.label, operation_key.short());
+                                info_icon!("⚡", operation = %stage.label, key = %operation_key.short(), "Cache hit - outputs verified");
                                 
                                 let stage_duration = stage_start.elapsed()
                                     .map_err(|e| format!("Failed to calculate stage duration: {}", e))?
@@ -652,20 +686,21 @@ impl Executor {
                                     task_results: vec![],  // No tasks executed (cached)
                                     cache_key: Some(operation_key.short().to_string()),
                                     cache_hit: true,
+                                    saved_ms: saved_ms(*work_ms, stage_duration),
                                     work_hash: work_hash.clone(),
                                     effect: None,
                                 });
                             }
                             Ok(Some(_)) => {
                                 // Outputs changed - cache invalid
-                                debug!(stage = %stage.label, "Cache miss - outputs changed since last run");
+                                debug!(operation = %stage.label, "Cache miss - outputs changed since last run");
                             }
                             Ok(None) => {
                                 // Outputs missing
-                                debug!(stage = %stage.label, "Cache miss - output files missing");
+                                debug!(operation = %stage.label, "Cache miss - output files missing");
                             }
                             Err(e) => {
-                                debug!(stage = %stage.label, error = %e, "Cache miss - failed to hash outputs");
+                                debug!(operation = %stage.label, error = %e, "Cache miss - failed to hash outputs");
                             }
                         }
                     }
@@ -674,15 +709,14 @@ impl Executor {
                 }
                 Ok(None) => {
                     // Inputs declared but 0 files matched - proceed without caching
-                    debug!(stage = %stage.label, "Inputs declared but 0 files matched - cache disabled");
+                    debug!(operation = %stage.label, "Inputs declared but 0 files matched - cache disabled");
                     None
                 }
                 Err(e) => {
                     // Patterns are validated when the Farmfile loads, so this is
                     // an I/O or glob traversal failure: fail rather than silently
                     // running the stage uncached.
-                    error!(stage = %stage.label, error = %e, "Failed to compute operation key");
-                    return Err(format!("Stage '{}': failed to compute cache key: {}", stage.label, e));
+                    return Err(format!("failed to compute cache key: {e}"));
                 }
             }
         } else {
@@ -690,9 +724,9 @@ impl Executor {
         };
         
         // Output to stdout immediately when stage begins
-        crate::outln!("▶️  Starting stage: {} (variant: {})\n", stage.label, exec_ctx.variant);
+        crate::outln!("▶️  Operation: started: operation={}\n", stage.label);
         
-        info!(stage = %stage.label, variant = %exec_ctx.variant, "Executing stage");
+        info!(operation = %stage.label, variant = %exec_ctx.variant, "Operation started");
         
         // Write stage header to log
         exec_ctx.logger.write_stage_header(&stage.label, &exec_ctx.variant)?;
@@ -718,7 +752,12 @@ impl Executor {
             
             if !task_result.success {
                 stage_success = false;
-                error!(task = %task_result.task_label, stage = %stage.label, "Task failed");
+                // With a single task, `Operation: failed` already says it.
+                if stage.tasks.len() > 1 && crate::lifecycle::cancelled().is_none() {
+                    error!(task = %task_result.task_label, operation = %stage.label, "Task failed");
+                } else {
+                    info!(task = %task_result.task_label, operation = %stage.label, "Task failed");
+                }
             }
             
             task_results.push(task_result);
@@ -762,16 +801,20 @@ impl Executor {
             task_results,
             cache_key: operation_key.as_ref().map(|k| k.short().to_string()),
             cache_hit: false,
+            saved_ms: None,
             work_hash,
             effect: ran_effect.then_some(EffectResult::Ran),
         };
 
         if stage_success {
-            crate::outln!("\n✔️   Operation '{}' completed successfully in {}ms\n", stage.label, stage_duration);
-            info!(stage = %stage.label, duration_ms = stage_duration, "Operation completed successfully");
+            crate::outln!("\n✔️  Operation: completed: operation={} duration={}\n", stage.label, crate::duration::human(stage_duration));
+            info!(operation = %stage.label, duration_ms = stage_duration, "Operation completed");
             
             // Store cache entry on success if we computed an operation key (requires inputs declared)
             if let Some(key) = operation_key {
+                // Only the work itself: without `input:` there would be no
+                // hashing either, so this is what a cache hit really saves.
+                let work_ms = result.task_results.iter().map(|t| t.duration_ms).sum();
                 // Hash actual output files for content verification. Without
                 // outputs, the entry records the successful run only.
                 let output_hash = if outputs.is_empty() {
@@ -788,24 +831,29 @@ impl Executor {
                             Some(stage.label.clone()),
                             Some(exec_ctx.variant.clone()),
                             Some(&exec_ctx.workspace),
-                            Some(stage_duration),
+                            Some(work_ms),
                         ) {
-                            debug!(stage = %stage.label, error = %e, "Failed to store cache entry");
+                            debug!(operation = %stage.label, error = %e, "Failed to store cache entry");
                         } else {
-                            info_icon!("💾", stage = %stage.label, key = %key.short(), "Cache entry stored");
+                            info_icon!("💾", operation = %stage.label, key = %key.short(), "Cache entry stored");
                         }
                     }
                     Ok(None) => {
-                        warn!(stage = %stage.label, "Output patterns declared but no files matched - cache entry not stored");
+                        warn!(operation = %stage.label, "Output patterns declared but no files matched - cache entry not stored");
                     }
                     Err(e) => {
-                        debug!(stage = %stage.label, error = %e, "Failed to hash outputs for cache");
+                        debug!(operation = %stage.label, error = %e, "Failed to hash outputs for cache");
                     }
                 }
             }
         } else {
-            crate::outln!("\n❌  Operation '{}' failed after {}ms\n", stage.label, stage_duration);
-            error!(stage = %stage.label, duration_ms = stage_duration, "Operation failed");
+            let took = crate::duration::human(stage_duration);
+            if crate::lifecycle::cancelled().is_some() {
+                crate::outln!("\n⊘  Operation: cancelled: operation={} duration={}\n", stage.label, took);
+            } else {
+                crate::outln!("\n❌  Operation: failed: operation={} duration={}\n", stage.label, took);
+            }
+            info!(operation = %stage.label, duration_ms = stage_duration, "Operation failed");
         }
 
         Ok(result)
@@ -849,6 +897,12 @@ impl std::fmt::Debug for Executor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Executor in workspace: {:?}", self.workspace)
     }
+}
+
+/// Time a cache hit saved: that of the work less that of the check.
+fn saved_ms(work_ms: Option<u64>, check_ms: u64) -> Option<i64> {
+    let signed = |ms: u64| i64::try_from(ms).unwrap_or(i64::MAX);
+    Some(signed(work_ms?) - signed(check_ms))
 }
 
 /// Generate the per-run build ID used when neither `--build-id` nor
