@@ -197,9 +197,10 @@ pub struct Plan {
     
     /// User-facing goal names mapped to operation labels.
     /// Goals are the explicit entry points exposed to the UI/CLI.
-    /// Example: { "build": "build_website", "test": "run_tests" }
+    /// A goal runs its operations in the order listed (farm ADR 0004).
+    /// Example: { "build": ["build_website"], "deploy": ["linux", "windows"] }
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub goals: HashMap<String, String>,
+    pub goals: HashMap<String, Vec<String>>,
     
     /// Global cache configuration from `[cache]` section
     #[serde(default, skip_serializing_if = "Option::is_none")]

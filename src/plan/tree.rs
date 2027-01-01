@@ -109,6 +109,11 @@ impl Plan {
             commands,
         });
 
+        self.collect_children(&children, &below, verbose, expanded, rows);
+    }
+
+    /// The rows of `children`, below a row whose own prefix is `below`.
+    fn collect_children(&self, children: &[&str], below: &str, verbose: bool, expanded: &mut HashSet<String>, rows: &mut Vec<Row>) {
         for (i, child) in children.iter().enumerate() {
             let last = i + 1 == children.len();
             let (connector, indent) = if last { ("└─ ", "   ") } else { ("├─ ", "│  ") };
@@ -120,7 +125,33 @@ impl Plan {
     pub(super) fn render_tree(&self, verbose: bool, use_colors: bool) -> String {
         let mut rows = Vec::new();
         let mut expanded = HashSet::new();
+        // Goals with several operations first (farm ADR 0004): the goal, then
+        // its operations in the order they run. Other goals are shown at
+        // their operation.
+        let mut lists: Vec<_> = self.goals.iter().filter(|(_, ops)| ops.len() > 1).collect();
+        lists.sort();
+        for (goal, operations) in &lists {
+            rows.push(Row {
+                tree: String::new(),
+                name: goal.to_string(),
+                is_goal: true,
+                operation: None,
+                flags: String::new(),
+                help: None,
+                commands: Vec::new(),
+            });
+            let in_order: Vec<String> = match self.run_order(operations, true) {
+                Ok(stages) => stages.into_iter().map(|s| s.label).collect(),
+                Err(_) => operations.to_vec(),
+            };
+            let children: Vec<&str> = in_order.iter().map(String::as_str).collect();
+            self.collect_children(&children, "", verbose, &mut expanded, &mut rows);
+        }
         for label in self.top_level() {
+            // Already shown below a goal's list.
+            if expanded.contains(label) {
+                continue;
+            }
             self.collect_rows(label, String::new(), String::new(), verbose, &mut expanded, &mut rows);
         }
         if rows.is_empty() {
@@ -191,8 +222,11 @@ mod tests {
             plan.add_stage(s).unwrap();
         }
         for (goal, op) in goals {
-            plan.goals.insert(goal.to_string(), op.to_string());
-            plan.goals_by_operation.insert(op.to_string(), goal.to_string());
+            let ops: Vec<String> = op.split(", ").map(str::to_string).collect();
+            if ops.len() == 1 {
+                plan.goals_by_operation.insert(op.to_string(), goal.to_string());
+            }
+            plan.goals.insert(goal.to_string(), ops);
         }
         plan
     }
@@ -226,6 +260,30 @@ all        -> build-all      # Everything
 └─ windows -> build-windows  # Windows
    └─ win-amd64 -o
 clean i-
+";
+        assert_eq!(plan.render_tree(false, false), expected);
+    }
+
+    #[test]
+    fn a_goal_with_several_operations_lists_them_in_run_order() {
+        let plan = plan(
+            vec![
+                stage("build", &[], None),
+                stage("linux", &["build"], Some("Linux")),
+                stage("windows", &["build"], None),
+                stage("lint", &[], None),
+            ],
+            &[("deploy", "windows, linux"), ("lin", "linux")],
+        );
+        let expected = "\
+flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), e effect (ep = with probe), * expanded above
+
+deploy
+├─ windows
+│  └─ build
+└─ lin -> linux  # Linux
+   └─ build *
+lint
 ";
         assert_eq!(plan.render_tree(false, false), expected);
     }

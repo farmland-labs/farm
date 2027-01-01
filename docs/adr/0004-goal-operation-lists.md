@@ -265,9 +265,13 @@ run a same-named operation instead (§1).
    request type, manifest, `work.json`, names, retention, `farm log`,
    `farm replay`, `FARM_GOAL`. In farmland, farm-buddy reads `work_hash`. **Done.**
    Manifest schema 7; older manifests are not read.
-2. Parser: `version: 3`, lists, and the new errors (§1).
+2. Parser: `version: 3`, lists, and the new errors (§1). **Done.**
 3. Execution: order, `--only`, checks over the whole list (§2–§4).
-4. `farm plan`, the host warning, structure schema 5 (§5, §7).
+   **Done.** The analyze mode (`--track-workspace`) covers every listed
+   operation too.
+4. `farm plan`, the host warning, structure schema 5 (§5, §7). The tree,
+   list and JSON output and the structure's `requires_host` / `effects`
+   already cover lists; the host warning and the schema number are open.
 5. README. Replace the fan-in operations in farm's own Farmfile where a
    list says it better.
 

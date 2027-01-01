@@ -192,11 +192,11 @@ pub(crate) fn structure(bytes: &[u8], plan: &ParsedPlan) -> Result<Structure, St
     })
 }
 
-/// `operation` and everything it depends on.
-fn closure<'a>(plan: &'a ParsedPlan, operation: &str) -> Vec<&'a Operation> {
+/// `operations` and everything they depend on.
+fn closure<'a>(plan: &'a ParsedPlan, operations: &'a [String]) -> Vec<&'a Operation> {
     let mut ops = Vec::new();
     let mut seen = HashSet::new();
-    let mut todo = vec![operation];
+    let mut todo: Vec<&str> = operations.iter().map(String::as_str).collect();
     while let Some(label) = todo.pop() {
         if !seen.insert(label) {
             continue;
@@ -323,6 +323,21 @@ mod tests {
         for leaked in ["unused", "deployed-version", "smoke", "deploy.sh"] {
             assert!(!json.contains(leaked), "{leaked} in {json}");
         }
+    }
+
+    /// A goal with several operations covers all of them.
+    #[test]
+    fn goal_lists_cover_every_operation() {
+        let content = "version: 3\n\n[goal]\ndeploy: a, b\n\n\
+            [effect.a]\nrequires_host: linux-*\nwork: x\n\n\
+            [.pre]\nrequires_host: *-aarch64\nwork: x\n\n\
+            [effect.b]\nafter: pre\nwork: x\n";
+        let s = structure(content.as_bytes(), &parse(content)).unwrap();
+        assert_eq!(s.goals, vec![Goal {
+            name: "deploy".into(),
+            requires_host: vec!["*-aarch64".into(), "linux-*".into()],
+            effects: vec!["a".into(), "b".into()],
+        }]);
     }
 
     #[test]

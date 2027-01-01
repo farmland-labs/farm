@@ -40,7 +40,11 @@ impl Plan {
         let entries: Vec<(&str, String)> = if self.goals.is_empty() {
             self.top_level().into_iter().map(|op| (op, op.to_string())).collect()
         } else {
-            self.goals.iter().map(|(goal, op)| (op.as_str(), goal.clone())).collect()
+            // One entry per listed operation; the goal counts once below.
+            self.goals
+                .iter()
+                .flat_map(|(goal, ops)| ops.iter().map(move |op| (op.as_str(), goal.clone())))
+                .collect()
         };
         let reach: Vec<(String, HashSet<&str>)> =
             entries.into_iter().map(|(op, name)| (name, self.closure(op))).collect();
@@ -60,7 +64,7 @@ impl Plan {
     }
 
     /// `label` and everything it runs first.
-    fn closure(&self, label: &str) -> HashSet<&str> {
+    pub(super) fn closure(&self, label: &str) -> HashSet<&str> {
         let mut seen = HashSet::new();
         let mut todo = vec![label];
         while let Some(op) = todo.pop() {
@@ -92,7 +96,7 @@ mod tests {
             plan.add_stage(s).unwrap();
         }
         for (goal, op) in goals {
-            plan.goals.insert(goal.to_string(), op.to_string());
+            plan.goals.insert(goal.to_string(), op.split(", ").map(str::to_string).collect());
             plan.goals_by_operation.insert(op.to_string(), goal.to_string());
         }
         plan
@@ -115,6 +119,14 @@ mod tests {
             vec![SharedEffect { effect: "deploy".into(), goals: vec!["deploy".into(), "postflight".into(), "smoke".into()] }]
         );
         assert!(shared[0].hint().contains("safe to run concurrently"));
+    }
+
+    #[test]
+    fn an_effect_under_two_entries_of_one_goal_is_not_shared() {
+        let stages = || vec![stage("deploy", &[], true), stage("a", &["deploy"], false), stage("b", &["deploy"], false)];
+        assert!(plan(stages(), &[("all", "a, b")]).shared_effects().is_empty());
+        let shared = plan(stages(), &[("all", "a, b"), ("b", "b")]).shared_effects();
+        assert_eq!(shared[0].goals, ["all", "b"]);
     }
 
     #[test]

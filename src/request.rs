@@ -11,8 +11,6 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     /// A goal of the `[goal]` section and the operations it lists.
-    ///
-    /// TODO(ADR 0004 step 2): the parser accepts one operation per goal.
     Goal { name: String, operations: Vec<String> },
     /// An operation run directly, without a goal.
     Operation(String),

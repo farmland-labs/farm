@@ -124,7 +124,7 @@ impl fmt::Display for ParseErrorKind {
         match self {
             ParseErrorKind::InvalidVersion { found } => {
                 match found {
-                    Some(version) => write!(f, "Invalid version '{}'. Only version 1 is supported.", version),
+                    Some(version) => write!(f, "Invalid version '{}'. Versions 1, 2 and 3 are supported.", version),
                     None => write!(f, "Missing version line. Farmfile must start with 'version: 1'"),
                 }
             }
@@ -372,10 +372,10 @@ mod tests {
 
     #[test]
     fn test_error_display() {
-        let error = ParseError::invalid_version("version: 2\n", "version: 2\n", Some("2".to_string()));
+        let error = ParseError::invalid_version("version: 9\n", "version: 9\n", Some("9".to_string()));
         let display = format!("{}", error);
         assert!(display.contains("line 1"));
         assert!(display.contains("Invalid version"));
-        assert!(display.contains("Only version 1"));
+        assert!(display.contains("Versions 1, 2 and 3"));
     }
 }

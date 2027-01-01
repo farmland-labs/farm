@@ -114,3 +114,85 @@ fn runs_are_recorded_under_the_requested_name() {
         assert!(out.status.success() && stderr.contains(name), "stderr={stderr}");
     }
 }
+
+/// `deploy` lists operations that share `build`; `first` requires a later
+/// entry of `wrong_order`. Every operation appends its name to `order.txt`.
+const LISTS: &str = "version: 3\n\n[goal]\ndeploy: linux, windows\nreversed: windows, linux\n\
+wrong_order: first, second\nstops: linux, broken, windows\nhosts: linux, elsewhere\n\n\
+[.build]\nwork: echo build >> order.txt\n\n\
+[.sign]\nwork: echo sign >> order.txt\n\n\
+[.windows]\nafter: build, sign\nwork: echo windows >> order.txt\n\n\
+[.linux]\nafter: build\nwork: echo linux >> order.txt\n\n\
+[.first]\nafter: second\nwork: echo first >> order.txt\n\n\
+[.second]\nwork: echo second >> order.txt\n\n\
+[.broken]\nwork: false\n\n\
+[.elsewhere]\nrequires_host: wasi-*\nwork: echo elsewhere >> order.txt\n";
+
+fn setup_lists() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("Farmfile"), LISTS).unwrap();
+    dir
+}
+
+/// Runs farm; returns whether it succeeded, what ran, and its output.
+fn run_order(dir: &TempDir, args: &[&str]) -> (bool, Vec<String>, String) {
+    let _ = fs::remove_file(dir.path().join("order.txt"));
+    let out = farm(dir, &[&["run", "--non-interactive"], args].concat());
+    let ran = fs::read_to_string(dir.path().join("order.txt")).unwrap_or_default();
+    let output = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    (out.status.success(), ran.lines().map(str::to_string).collect(), output)
+}
+
+#[test]
+fn a_goal_runs_its_operations_in_list_order() {
+    let dir = setup_lists();
+    let (ok, ran, output) = run_order(&dir, &["--goals-only", "deploy"]);
+    assert!(ok, "{output}");
+    assert_eq!(ran, ["build", "linux", "sign", "windows"]);
+    assert!(output.contains("Goal: deploy (operations linux, windows)"), "{output}");
+
+    let (ok, ran, output) = run_order(&dir, &["reversed"]);
+    assert!(ok, "{output}");
+    assert_eq!(ran.len(), 4, "shared operations run once: {ran:?}");
+    assert_eq!(ran[2..], ["windows", "linux"]);
+
+    // `after:` wins over the list.
+    assert_eq!(run_order(&dir, &["wrong_order"]).1, ["second", "first"]);
+    // The order is not a dependency.
+    assert_eq!(run_order(&dir, &["linux"]).1, ["build", "linux"]);
+}
+
+#[test]
+fn only_runs_all_listed_operations_without_dependencies() {
+    let dir = setup_lists();
+    assert_eq!(run_order(&dir, &["--only", "deploy"]).1, ["linux", "windows"]);
+    assert_eq!(run_order(&dir, &["--only", "wrong_order"]).1, ["second", "first"]);
+}
+
+#[test]
+fn a_goal_stops_at_the_first_failure() {
+    let dir = setup_lists();
+    let (ok, ran, output) = run_order(&dir, &["stops"]);
+    assert!(!ok, "{output}");
+    assert_eq!(ran, ["build", "linux"]);
+    // Not everything ran, so the run's work has no baseline hash.
+    let run = farm::runs::latest(&dir.path().join(".farm")).unwrap();
+    assert_eq!(run.manifest.unwrap().work_hash, "");
+}
+
+#[test]
+fn a_host_mismatch_in_a_later_entry_fails_before_anything_runs() {
+    let dir = setup_lists();
+    let (ok, ran, output) = run_order(&dir, &["hosts"]);
+    assert!(!ok && ran.is_empty(), "{ran:?} {output}");
+    assert!(output.contains("elsewhere"), "{output}");
+}
+
+#[test]
+fn a_list_needs_version_3() {
+    let dir = setup_lists();
+    fs::write(dir.path().join("Farmfile"), LISTS.replace("version: 3", "version: 2")).unwrap();
+    let (ok, ran, output) = run_order(&dir, &["deploy"]);
+    assert!(!ok && ran.is_empty(), "{output}");
+    assert!(output.contains("needs 'version: 3'"), "{output}");
+}

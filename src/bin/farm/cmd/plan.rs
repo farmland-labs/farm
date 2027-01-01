@@ -41,9 +41,12 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
     // Convert parser plan to runtime plan to get proper dependency graph
     let runtime_plan = farm::plan::Plan::from_parsed(plan.clone());
     
-    // Build goals lookup: operation -> goal name
+    // Build goals lookup: operation -> goal name, for goals with one operation
     let goals_by_operation: std::collections::HashMap<&str, &str> = plan.goals.iter()
-        .map(|(goal, op)| (op.as_str(), goal.as_str()))
+        .filter_map(|(goal, ops)| match ops.as_slice() {
+            [op] => Some((op.as_str(), goal.as_str())),
+            _ => None,
+        })
         .collect();
     
     // `[target]` names, or the host when there is no section
@@ -111,6 +114,17 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
             println!("   Goals:      {}", goals_val);
             print_profile(&plan.profiles, profile);
             println!();
+            // Goals with several operations (farm ADR 0004); the others are
+            // shown at their operation below
+            let mut lists: Vec<_> = plan.goals.iter().filter(|(_, ops)| ops.len() > 1).collect();
+            lists.sort();
+            for (goal, ops) in &lists {
+                let goal = if use_colors { goal.yellow().bold().to_string() } else { goal.to_string() };
+                println!("  {} -> {}", goal, ops.join(", "));
+            }
+            if !lists.is_empty() {
+                println!();
+            }
             for (i, stage) in plan.operations.iter().enumerate() {
                 let depends_str = if stage.depends.is_empty() {
                     "none".to_string()

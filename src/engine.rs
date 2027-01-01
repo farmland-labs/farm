@@ -6,10 +6,9 @@
 //! Supports variant-aware execution with comprehensive logging.
 
 use std::path::PathBuf;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::SystemTime;
 
-use petgraph::algo::toposort;
 use crate::vendor::log::{info, error, debug, warn, info_icon};
 
 use crate::plan::Plan;
@@ -294,7 +293,7 @@ impl Executor {
         info_icon!("🎬", goal = %request.goal().unwrap_or("-"), operations = %request.operations().join(","), variant = %variant, target = %platform.target, host = %platform.host, skip_deps = %skip_deps, "Run started");
         
         // Find the stages the request needs
-        let execution_order = self.resolve_execution_order(plan, request.operations(), skip_deps)?;
+        let execution_order = plan.run_order(request.operations(), skip_deps)?;
         
         if execution_order.is_empty() {
             return Err(format!("No stages found for '{}' with variant '{}'", request.name(), variant));
@@ -430,64 +429,6 @@ impl Executor {
 
         Ok(result)
     }
-    /// Resolve the execution order for the requested operations based on
-    /// dependencies
-    ///
-    /// TODO(ADR 0004 step 3): keep the order of the goal's list.
-    fn resolve_execution_order(&self, plan: &Plan, operations: &[String], skip_deps: bool) -> Result<Vec<Stage>, String> {
-        // Find the requested stages (variants are no longer used for filtering)
-        if let Some(missing) = operations.iter().find(|label| !plan.stages.iter().any(|stage| stage.label == **label)) {
-            return Err(format!("Operation '{}' not found", missing));
-        }
-
-        // Use the plan's graph to get topological order
-        let topo_order = toposort(plan.get_graph(), None)
-            .map_err(|_| "Circular dependency detected in plan")?;
-
-        // Collect all stages that need to be executed (the requested ones and,
-        // unless skip_deps is true, their dependencies)
-        let mut required_stages = HashSet::new();
-        for label in operations {
-            if skip_deps {
-                required_stages.insert(label.clone());
-            } else {
-                self.collect_required_stages(plan, label, &mut required_stages);
-            }
-        }
-
-        // Filter topological order to only include required stages
-        let mut execution_order = Vec::new();
-        for node_idx in topo_order {
-            let node_name = &plan.get_graph()[node_idx];
-            if required_stages.contains(node_name) {
-                // Find the matching stage
-                if let Some(stage) = plan.stages.iter()
-                    .find(|s| s.label == *node_name) {
-                    execution_order.push(stage.clone());
-                }
-            }
-        }
-
-        Ok(execution_order)
-    }
-
-    /// Recursively collect all stages required for execution
-    fn collect_required_stages(&self, plan: &Plan, stage_name: &str, required: &mut HashSet<String>) {
-        if required.contains(stage_name) {
-            return;
-        }
-
-        required.insert(stage_name.to_string());
-
-        // Find the stage and collect its dependencies  
-        if let Some(stage) = plan.stages.iter()
-            .find(|s| s.label == stage_name) {
-            for dep in &stage.depends {
-                self.collect_required_stages(plan, dep, required);
-            }
-        }
-    }
-
     /// Merge global [cache] env_key/env_command with stage's declared_env
     /// 
     /// Priority: stage env > global env_key (downstream wins)
