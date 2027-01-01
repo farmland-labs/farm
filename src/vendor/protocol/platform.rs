@@ -170,6 +170,16 @@ impl HostPattern {
         Ok(Self { os: part(os, normalize_os)?, arch: part(arch, normalize_arch)? })
     }
 
+    /// The os a host must have; `None` is any (`*`).
+    pub fn os(&self) -> Option<&str> {
+        self.os.as_deref()
+    }
+
+    /// The arch a host must have; `None` is any (`*`).
+    pub fn arch(&self) -> Option<&str> {
+        self.arch.as_deref()
+    }
+
     /// `true` if `host` matches (its abi, if any, is ignored).
     pub fn matches(&self, host: &Platform) -> bool {
         self.os.as_deref().is_none_or(|os| os == host.os)
@@ -357,6 +367,7 @@ mod tests {
         assert!(!pat("linux-*").matches(&mac));
         assert!(!pat("*-x86_64").matches(&mac));
         assert_eq!(pat("osx-*").to_string(), "macos-*");
+        assert_eq!((pat("osx-*").os(), pat("osx-*").arch()), (Some("macos"), None));
         assert_eq!(pat("*-*").to_string(), "*");
         for bad in ["", "linux", "linux-x86_64-musl", "*-*-*", "li*nux-x86_64", "LINUX-*"] {
             assert!(HostPattern::parse(bad).is_err(), "{bad:?} must be rejected");

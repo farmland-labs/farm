@@ -20,7 +20,9 @@ pub(crate) fn handle_plan_command(farmfile: PathBuf, variant: Option<String>, fo
     
     info!("Reading Farmfile: {}", farmfile.display());
     
-    let plan = match crate::cmd::farmfile::parse_farmfile(&farmfile, &content) {
+    let plan = match crate::cmd::farmfile::parse_farmfile(&farmfile, &content)
+        .and_then(|plan| crate::cmd::farmfile::check_hosts(&farmfile, &plan).map(|()| plan))
+    {
         Ok(plan) => plan,
         Err(e) => {
             // Display our rich error message with line numbers and context

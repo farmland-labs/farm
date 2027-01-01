@@ -196,3 +196,31 @@ fn a_list_needs_version_3() {
     assert!(!ok && ran.is_empty(), "{output}");
     assert!(output.contains("needs 'version: 3'"), "{output}");
 }
+
+const TWO_HOSTS: &str = "version: 3\n\n[goal]\nship: linux, windows\nlint\n\n\
+[.linux]\nrequires_host: linux-*\nwork: echo x\n\n\
+[.windows]\nrequires_host: windows-*\nwork: echo x\n\n\
+[.lint]\nwork: echo LINTED > linted.txt\n";
+
+#[test]
+fn a_goal_no_machine_can_run_is_a_warning_and_strict_an_error() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("Farmfile"), TWO_HOSTS).unwrap();
+    for args in [&["plan"][..], &["run", "--non-interactive", "lint"]] {
+        let out = farm(&dir, args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "stderr={stderr}");
+        assert_eq!(stderr.matches("goal 'ship' cannot run on any machine").count(), 1, "stderr={stderr}");
+    }
+    fs::remove_file(dir.path().join("linted.txt")).unwrap();
+    for args in [&["--strict", "plan"][..], &["--strict", "run", "--non-interactive", "lint"]] {
+        let out = farm(&dir, args);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("1 goal(s) no machine can run"));
+    }
+    assert!(!dir.path().join("linted.txt").exists(), "strict fails before anything runs");
+
+    // Structure output reports the patterns and leaves the decision to its reader.
+    let out = farm(&dir, &["--strict", "plan", "--format", "structure"]);
+    assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+}

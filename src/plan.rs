@@ -7,6 +7,7 @@
 //! Validates that there are no circular dependencies
 
 mod hints;
+mod hosts;
 mod order;
 mod shared;
 mod tree;
@@ -16,6 +17,7 @@ use std::sync::Arc;
 use petgraph::graph::DiGraph;
 use crate::vendor::parse::{CacheConfig, ProfileDecl, TargetDecl};
 pub use hints::no_input_hint;
+pub use hosts::{host_conflicts, HostConflict};
 pub use shared::SharedEffect;
 pub use crate::{env::CapturedEnv, stage::Stage, task::{Task as RuntimeTask, Exec}};
 

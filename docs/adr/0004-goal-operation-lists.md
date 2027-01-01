@@ -203,6 +203,8 @@ An effect listed twice through one goal runs once and is not shared.
 - **`farm run a b`**, several goals in one run.
 - **`help:` on a goal.** A goal only points to its operations; their
   `help:` texts explain the steps.
+- **Parallel entries** (a separator such as `a | b` or `a & b`). A follow-up:
+  output, failure handling and shared files need decisions first.
 - **Lists over several lines.** Can be added like `input:` if lists get
   long.
 
@@ -269,11 +271,11 @@ run a same-named operation instead (§1).
 3. Execution: order, `--only`, checks over the whole list (§2–§4).
    **Done.** The analyze mode (`--track-workspace`) covers every listed
    operation too.
-4. `farm plan`, the host warning, structure schema 5 (§5, §7). The tree,
-   list and JSON output and the structure's `requires_host` / `effects`
-   already cover lists; the host warning and the schema number are open.
+4. `farm plan`, the host warning, structure schema 5 (§5, §7). **Done.**
+   `--format structure` does not check hosts: it reports the patterns and
+   leaves the decision to its reader.
 5. README. Replace the fan-in operations in farm's own Farmfile where a
-   list says it better.
+   list says it better. **Done.**
 
 Step 1 comes first because it is useful on its own and lists depend on
 it.

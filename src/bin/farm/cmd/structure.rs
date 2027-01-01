@@ -39,7 +39,7 @@ use sha2::{Digest, Sha256};
 /// Version of the output format. Bump it whenever the output for the same
 /// Farmfile can change (new fields, different parsing), so consumers that
 /// cache structures by Farmfile hash know to parse again.
-pub(crate) const SCHEMA: u32 = 4;
+pub(crate) const SCHEMA: u32 = 5;
 
 /// Largest Farmfile accepted for structure output.
 pub(crate) const MAX_FARMFILE_BYTES: u64 = 256 * 1024;
@@ -297,7 +297,7 @@ mod tests {
             Goal { name: "universal".into(), requires_host: vec!["*-aarch64".into(), "macos-*".into()], effects: vec![] },
         ]);
         let json = serde_json::to_string(&s).unwrap();
-        assert!(json.contains(r#""schema":4"#) && !json.contains("sign") && !json.contains("lipo\""), "{json}");
+        assert!(json.contains(r#""schema":5"#) && !json.contains("sign") && !json.contains("lipo\""), "{json}");
     }
 
     /// Schema 3: the effects each goal runs, and whether they have a probe;
@@ -325,7 +325,7 @@ mod tests {
         }
     }
 
-    /// A goal with several operations covers all of them.
+    /// Schema 5: a goal with several operations covers all of them.
     #[test]
     fn goal_lists_cover_every_operation() {
         let content = "version: 3\n\n[goal]\ndeploy: a, b\n\n\
