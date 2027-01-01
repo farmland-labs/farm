@@ -5,7 +5,8 @@
 //! The parser is lenient for forward/backward compatibility: unknown sections,
 //! fields and lines are skipped and returned as warnings. Here they are printed
 //! to stderr (once per process), or, with `--strict` / `FARM_STRICT=1`, turned
-//! into an error so CI and tests can insist on a clean Farmfile.
+//! into an error so CI and tests can insist on a clean Farmfile. The same
+//! holds for goals no machine can run ([`check_hosts`]).
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -75,6 +76,28 @@ pub(crate) fn parse_farmfile(path: &Path, content: &str) -> Result<ParsedPlan, S
     }
 
     Ok(plan)
+}
+
+/// Warn about goals no machine can run (farm ADR 0004 §5); an error in strict
+/// mode. A warning otherwise, because the other goals are fine.
+pub(crate) fn check_hosts(path: &Path, plan: &ParsedPlan) -> Result<(), String> {
+    let conflicts = farm::plan::host_conflicts(plan);
+    if conflicts.is_empty() {
+        return Ok(());
+    }
+    if STRICT.load(Ordering::Relaxed) {
+        let lines: Vec<String> = conflicts.iter().map(|c| format!("  {}", c.message())).collect();
+        return Err(format!(
+            "❌ {} has {} goal(s) no machine can run (strict mode: --strict / FARM_STRICT):\n{}",
+            path.display(),
+            lines.len(),
+            lines.join("\n")
+        ));
+    }
+    for conflict in &conflicts {
+        eprintln!("{}: {}: {}", warning_prefix(), path.display(), conflict.message());
+    }
+    Ok(())
 }
 
 /// `warning`, in yellow on a colour terminal.

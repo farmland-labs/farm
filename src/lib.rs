@@ -83,6 +83,7 @@ pub mod vendor;
 pub mod cache;
 pub mod log_view;
 pub mod manifest;
+pub mod request;
 pub mod retention;
 pub mod runs;
 pub mod work_hash;

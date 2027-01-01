@@ -12,7 +12,9 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
     let content = std::fs::read_to_string(&args.farmfile)
         .map_err(|e| format!("❌ Failed to read config file {}: {}", args.farmfile.display(), e))?;
     
-    let parsed_plan = match crate::cmd::farmfile::parse_farmfile(&args.farmfile, &content) {
+    let parsed_plan = match crate::cmd::farmfile::parse_farmfile(&args.farmfile, &content)
+        .and_then(|plan| crate::cmd::farmfile::check_hosts(&args.farmfile, &plan).map(|()| plan))
+    {
         Ok(plan) => plan,
         Err(e) => {
             // Display our rich error message with line numbers and context
@@ -71,25 +73,23 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
         }
     };
     
-    // Resolve goal: a goal name maps to its operation label; an operation
+    // Resolve the request: a goal name maps to its operation; an operation
     // label runs directly with a warning, unless --goals-only.
-    let resolved_goal = match crate::cmd::goal::resolve(
+    let request = match crate::cmd::goal::resolve(
         plan.goals(),
         |label| plan.stages.iter().any(|s| s.label == label),
         &goal,
         args.goals_only,
     ) {
-        Ok(label) => label,
+        Ok(request) => request,
         Err(e) => {
             farm::errln!("❌ {}", e);
             std::process::exit(1);
         }
     };
-    if resolved_goal != goal {
-        info!("Resolved goal '{}' to operation '{}'", goal, resolved_goal);
+    if let Some(goal) = request.goal() {
+        info!("Resolved goal '{}' to: {}", goal, request.operations().join(", "));
     }
-    let requested_goal = goal;
-    let goal = resolved_goal;
 
     // Target platform: checked against the grammar, the `[target]` section
     // and this host before anything runs.
@@ -149,7 +149,6 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
         farm::effect::EffectPolicy::Default
     };
     let opts = farm::engine::RunOptions {
-        goal_name: Some(&requested_goal),
         silent: args.silent,
         log_output: &args.log_output,
         skip_deps: args.only,
@@ -161,18 +160,17 @@ pub(crate) fn handle_execute_command(args: Args) -> Result<(), Box<dyn std::erro
         effects,
         profile: Some(&profile),
     };
-    match executor.execute_plan(&plan, &goal, &variant, &platform, &opts) {
+    match executor.execute_plan(&plan, &request, &variant, &platform, &opts) {
         Ok(result) => {
             let mut took = farm::duration::human(result.total_duration_ms);
             if let Some(saved) = crate::cmd::summary::total_saved(&result) {
                 took.push_str(&format!(" saved={}", farm::duration::signed(saved)));
             }
             let flags = |label: &str| plan.stages.iter().find(|s| s.label == label).map_or("", |s| s.flags());
-            let goal_info = if requested_goal == goal { goal.clone() } else { format!("{requested_goal} (operation {goal})") };
             let mut lines = vec![format!(
-                "   Farmfile: {}  Goal: {}  Variant: {}  Target: {}{}",
+                "   Farmfile: {}  {}  Variant: {}  Target: {}{}",
                 args.farmfile.display(),
-                goal_info,
+                request.describe(),
                 variant,
                 target_info,
                 if args.no_cache { "  Cache: disabled" } else { "" },

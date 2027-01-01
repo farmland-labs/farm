@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::manifest::{ReplayManifest, RunStatus};
+use crate::request::Request;
 
 /// One discovered run directory.
 #[derive(Debug, Clone)]
@@ -35,15 +36,29 @@ pub struct RunEntry {
 }
 
 impl RunEntry {
-    /// Operation this run executed, when known.
+    /// The run's goal; `None` when an operation was run directly, or nothing
+    /// is known about the run.
     pub fn goal(&self) -> Option<&str> {
-        self.manifest.as_ref().map(|m| m.goal.as_str())
+        self.manifest.as_ref()?.goal.as_deref()
     }
 
-    /// The name the run was requested by: its goal, or the operation when
-    /// that was run directly or has the same name.
+    /// The name the run was requested by: its goal, or the operation run
+    /// directly.
     pub fn requested(&self) -> Option<&str> {
-        self.manifest.as_ref().map(|m| m.goal_name.as_deref().unwrap_or(&m.goal))
+        self.manifest.as_ref()?.requested()
+    }
+
+    /// The operations the run was asked for: those its goal lists, or the
+    /// one run directly.
+    pub fn requested_operations(&self) -> &[String] {
+        self.manifest.as_ref().map_or(&[], |m| &m.requested_operations)
+    }
+
+    /// What identifies the run's history: the requested name, and whether it
+    /// is a goal. Runs of a goal and of an operation with the same name are
+    /// separate histories. `None` without a manifest.
+    pub fn history(&self) -> Option<(bool, &str)> {
+        Some((self.goal().is_some(), self.requested()?))
     }
 
     /// Variant this run executed, when known.
@@ -63,15 +78,16 @@ impl RunEntry {
 
     /// File name stem of this run's logs (see [`crate::build_logger::log_stem`]),
     /// or `None` without a manifest. `manifest.json` is a file in the
-    /// workspace: its goal, variant and target must be plain names before
+    /// workspace: its requested name, variant and target must be plain names before
     /// they become part of a path.
     pub fn log_stem(&self) -> Option<String> {
         let manifest = self.manifest.as_ref()?;
         use crate::vendor::protocol::ident::validate_name;
-        validate_name("goal", &manifest.goal).ok()?;
+        let requested = manifest.requested()?;
+        validate_name("goal", requested).ok()?;
         validate_name("variant", &manifest.variant).ok()?;
         crate::vendor::protocol::platform::Platform::parse(&manifest.target).ok()?;
-        Some(crate::build_logger::log_stem(&manifest.goal, &manifest.variant, &manifest.target))
+        Some(crate::build_logger::log_stem(requested, &manifest.variant, &manifest.target))
     }
 
     /// Lifecycle state. A run with no manifest at all crashed before it could
@@ -186,15 +202,23 @@ pub fn list_runs(farm_dir: &Path) -> Vec<RunEntry> {
     runs
 }
 
-/// List runs of an operation (and optionally a variant), newest first.
+/// List runs of the goal or operation `name` (and optionally a variant),
+/// newest first; see [`named_runs`].
 ///
-/// Runs with no readable manifest carry no operation, so they never match here.
-pub fn find_runs(farm_dir: &Path, goal: &str, variant: Option<&str>) -> Vec<RunEntry> {
-    list_runs(farm_dir)
-        .into_iter()
-        .filter(|run| run.goal() == Some(goal))
-        .filter(|run| variant.is_none_or(|v| run.variant() == Some(v)))
-        .collect()
+/// Runs with no readable manifest carry no name, so they never match here.
+pub fn find_runs(farm_dir: &Path, name: &str, variant: Option<&str>) -> Vec<RunEntry> {
+    let mut runs = list_runs(farm_dir);
+    runs.retain(|run| variant.is_none_or(|v| run.variant() == Some(v)));
+    named_runs(&runs, name)
+}
+
+/// List earlier runs of the same request, newest first: the goal's runs, or
+/// those of the operation run directly (see [`RunEntry::history`]).
+pub fn runs_of(farm_dir: &Path, request: &Request) -> Vec<RunEntry> {
+    let history = Some((request.goal().is_some(), request.name()));
+    let mut runs = list_runs(farm_dir);
+    runs.retain(|run| run.history() == history);
+    runs
 }
 
 /// A run picked by a user-supplied specifier, together with the list it was
@@ -318,39 +342,45 @@ pub fn resolve(farm_dir: &Path, spec: &str, variant: Option<&str>) -> Option<Run
 
 /// Runs of the goal or operation `name`, newest first (`all` is already in
 /// that order). As in `farm run`, a goal wins over an operation of the same
-/// name; an operation's runs include those started through a goal.
+/// name; an operation's runs include those that requested it through a goal.
 fn named_runs(all: &[RunEntry], name: &str) -> Vec<RunEntry> {
-    let is_goal = |run: &&RunEntry| run.goal() != Some(name) && run.requested() == Some(name);
-    let runs: Vec<_> = all.iter().filter(is_goal).cloned().collect();
-    if runs.is_empty() { operation_runs(all, name) } else { runs }
+    let runs: Vec<_> = all.iter().filter(|run| run.goal() == Some(name)).cloned().collect();
+    if !runs.is_empty() {
+        return runs;
+    }
+    all.iter().filter(|run| run.requested_operations().iter().any(|op| op == name)).cloned().collect()
 }
 
-/// Runs of operation `goal`, newest first.
-fn operation_runs(all: &[RunEntry], goal: &str) -> Vec<RunEntry> {
-    all.iter().filter(|run| run.goal() == Some(goal)).cloned().collect()
-}
-
-/// Select `all[pos]`, scoped to the runs of its goal so `@N` and "previous run"
-/// stay within that goal. A run with no manifest has no goal: it is its own scope.
+/// Select `all[pos]`, scoped to its history so `@N` and "previous run" stay
+/// within that goal (or operation run directly). A run with no manifest has
+/// no history: it is its own scope.
 fn scoped_to_goal(all: Vec<RunEntry>, pos: usize) -> Selection {
     let picked = &all[pos];
-    let Some(goal) = picked.goal() else {
+    if picked.history().is_none() {
         return Selection { scope: vec![picked.clone()], index: 0 };
-    };
+    }
     let id = picked.build_id.clone();
-    let scope = operation_runs(&all, goal);
+    let scope: Vec<_> = all.iter().filter(|run| run.history() == picked.history()).cloned().collect();
     let index = scope.iter().position(|run| run.build_id == id).unwrap_or(0);
     Selection { scope, index }
 }
 
 fn no_match(all: &[RunEntry], spec: &str) -> String {
-    let mut goals: Vec<&str> = all.iter().flat_map(|r| [r.requested(), r.goal()]).flatten().collect();
-    goals.sort_unstable();
-    goals.dedup();
     format!(
         "No run matches '{spec}' (not a goal, operation, run index or build ID). Recorded: {}",
-        goals.join(", ")
+        recorded_names(all).join(", ")
     )
+}
+
+/// The goal and operation names `runs` can be found by, sorted.
+pub fn recorded_names(runs: &[RunEntry]) -> Vec<&str> {
+    let mut names: Vec<&str> = runs
+        .iter()
+        .flat_map(|run| run.goal().into_iter().chain(run.requested_operations().iter().map(String::as_str)))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 /// The most recent run of any goal, newest first. Backs `farm log` with no
@@ -363,20 +393,26 @@ pub fn latest(farm_dir: &Path) -> Option<RunEntry> {
 mod tests {
     use super::*;
 
-    /// Write a run directory with a manifest, as the engine would.
+    /// Write a run of goal `goal` (operation `<goal>_all`), as the engine would.
     fn write_run(farm_dir: &Path, build_id: &str, goal: &str, variant: &str, created_at: &str) {
+        let request = Request::Goal { name: goal.into(), operations: vec![format!("{goal}_all")] };
+        write_request(farm_dir, build_id, &request, variant, created_at);
+    }
+
+    /// Write a run directory with a manifest, as the engine would.
+    fn write_request(farm_dir: &Path, build_id: &str, request: &Request, variant: &str, created_at: &str) {
         let dir = farm_dir.join("run").join(build_id);
         std::fs::create_dir_all(dir.join("log")).unwrap();
 
         let host = crate::vendor::protocol::platform::Platform::parse("linux-x86_64").unwrap();
         let platform = crate::target::BuildPlatform::native(host);
         let mut manifest =
-            ReplayManifest::running(build_id, goal, variant, &platform, false, SystemTime::UNIX_EPOCH);
+            ReplayManifest::running(build_id, request, variant, &platform, false, SystemTime::UNIX_EPOCH);
         manifest.created_at = created_at.to_string();
         manifest.write_to(&dir).unwrap();
 
         std::fs::write(
-            dir.join("log").join(format!("{}_{}_linux-x86_64.log", goal, variant)),
+            dir.join("log").join(format!("{}_{}_linux-x86_64.log", request.name(), variant)),
             "output\n",
         )
         .unwrap();
@@ -510,7 +546,7 @@ mod tests {
         let err = select_id(&farm_dir, "@x").unwrap_err();
         assert!(err.contains("Invalid run index"), "{err}");
         let err = select_id(&farm_dir, "nope@0").unwrap_err();
-        assert!(err.contains("Recorded: build, test"), "{err}");
+        assert!(err.contains("Recorded: build, build_all, test, test_all"), "{err}");
     }
 
     /// `test` is a goal for operation `test_workspace`: both names find it.
@@ -518,23 +554,44 @@ mod tests {
     fn select_by_goal_or_operation_name() {
         let farm_dir = temp_farm_dir();
         let write = |id: &str, operation: &str, goal: Option<&str>, at: &str| {
-            write_run(&farm_dir, id, operation, "default", at);
-            let dir = farm_dir.join("run").join(id);
-            ReplayManifest::read_from(&dir).unwrap().with_goal_name(goal).write_to(&dir).unwrap();
+            let request = match goal {
+                Some(goal) => Request::Goal { name: goal.into(), operations: vec![operation.into()] },
+                None => Request::Operation(operation.into()),
+            };
+            write_request(&farm_dir, id, &request, "default", at);
         };
-        write("test_workspace-1-aaa111", "test_workspace", Some("test"), "2026-01-01T10:00:00+00:00");
-        write("test_workspace-2-bbb222", "test_workspace", Some("test"), "2026-01-01T11:00:00+00:00");
+        write("test-1-aaa111", "test_workspace", Some("test"), "2026-01-01T10:00:00+00:00");
+        write("test-2-bbb222", "test_workspace", Some("test"), "2026-01-01T11:00:00+00:00");
         write("test_workspace-3-ccc333", "test_workspace", None, "2026-01-01T12:00:00+00:00");
         // An operation that shares its name with the goal.
-        write("test-4-ddd444", "test", Some("unit"), "2026-01-01T13:00:00+00:00");
+        write("unit-4-ddd444", "test", Some("unit"), "2026-01-01T13:00:00+00:00");
+        write("test-5-eee555", "test", None, "2026-01-01T14:00:00+00:00");
 
-        assert_eq!(select_id(&farm_dir, "test").unwrap(), "test_workspace-2-bbb222");
-        assert_eq!(select_id(&farm_dir, "test@1").unwrap(), "test_workspace-1-aaa111");
+        assert_eq!(select_id(&farm_dir, "test").unwrap(), "test-2-bbb222");
+        assert_eq!(select_id(&farm_dir, "test@1").unwrap(), "test-1-aaa111");
         assert_eq!(select_id(&farm_dir, "test_workspace").unwrap(), "test_workspace-3-ccc333");
-        assert_eq!(select_id(&farm_dir, "test_workspace@2").unwrap(), "test_workspace-1-aaa111");
-        assert_eq!(select_id(&farm_dir, "unit").unwrap(), "test-4-ddd444");
+        assert_eq!(select_id(&farm_dir, "test_workspace@2").unwrap(), "test-1-aaa111");
+        assert_eq!(select_id(&farm_dir, "unit").unwrap(), "unit-4-ddd444");
         let err = select_id(&farm_dir, "nope").unwrap_err();
         assert!(err.contains("Recorded: test, test_workspace, unit"), "{err}");
+
+        // The operation run directly has a history of its own.
+        let sel = select(&farm_dir, Some("eee555"), None).unwrap();
+        assert_eq!(sel.scope.len(), 1);
+        let sel = select(&farm_dir, Some("bbb222"), None).unwrap();
+        assert_eq!((sel.scope.len(), sel.index), (2, 0));
+        assert_eq!(runs_of(&farm_dir, &Request::Operation("test".into())).len(), 1);
+    }
+
+    /// A goal with several operations is found by each of them.
+    #[test]
+    fn select_by_any_requested_operation() {
+        let farm_dir = temp_farm_dir();
+        let request = Request::Goal { name: "deploy".into(), operations: vec!["linux".into(), "windows".into()] };
+        write_request(&farm_dir, "deploy-1-aaa111", &request, "default", "2026-01-01T10:00:00+00:00");
+        for name in ["deploy", "linux", "windows"] {
+            assert_eq!(select_id(&farm_dir, name).unwrap(), "deploy-1-aaa111");
+        }
     }
 
     #[test]

@@ -82,8 +82,12 @@ pub(crate) fn goal_candidates() -> Vec<CompletionCandidate> {
 
     let mut goals: Vec<_> = plan.goals.iter().collect();
     goals.sort();
-    let goal_candidates = goals.into_iter().map(|(goal, operation)| {
-        let help = help_of(operation).unwrap_or_else(|| format!("→ {operation}"));
+    let goal_candidates = goals.into_iter().map(|(goal, operations)| {
+        let help = match operations.as_slice() {
+            [operation] => help_of(operation),
+            _ => None,
+        }
+        .unwrap_or_else(|| format!("→ {}", operations.join(", ")));
         CompletionCandidate::new(goal)
             .help(Some(help.into()))
             .tag(Some("goals".into()))

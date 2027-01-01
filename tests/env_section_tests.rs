@@ -109,6 +109,9 @@ fn test_env_section_does_not_override_reserved_farm_vars() {
 [env]
 FARM_GOAL=hacked
 
+[goal]
+display: show
+
 [operation.show]
 work: echo "goal=$FARM_GOAL"
 "#;
@@ -116,16 +119,28 @@ work: echo "goal=$FARM_GOAL"
 
     let output = Command::new(env!("CARGO_BIN_EXE_farm"))
         .current_dir(workspace)
-        .args(["run", "show", "--no-cache"])
+        .args(["run", "display", "--no-cache"])
         .output()
         .expect("Failed to execute farm");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "farm run should succeed. stdout={stdout}");
     assert!(
-        stdout.contains("goal=show"),
-        "reserved FARM_GOAL must reflect the running operation, not [env]. stdout={stdout}"
+        stdout.contains("goal=display"),
+        "reserved FARM_GOAL must reflect the requested goal, not [env]. stdout={stdout}"
     );
+
+    // An operation run directly has no goal: neither `[env]` nor the
+    // caller's own FARM_GOAL may pass for one.
+    let output = Command::new(env!("CARGO_BIN_EXE_farm"))
+        .current_dir(workspace)
+        .env("FARM_GOAL", "ambient")
+        .args(["run", "show", "--no-cache"])
+        .output()
+        .expect("Failed to execute farm");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "farm run should succeed. stdout={stdout}");
+    assert!(stdout.lines().any(|l| l.trim() == "goal="), "stdout={stdout}");
 }
 
 /// The goal is `FARM_GOAL`; `FARM_TARGET` is the target platform. Without
@@ -155,7 +170,7 @@ work: echo "goal=$FARM_GOAL target=[$FARM_TARGET] host=[$FARM_HOST]"
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "farm run should succeed. stderr={stderr}");
     let host = farm::vendor::protocol::platform::detect_host().unwrap();
-    assert!(stdout.contains(&format!("goal=show target=[{host}] host=[{host}]")), "stdout={stdout}");
+    assert!(stdout.contains(&format!("goal= target=[{host}] host=[{host}]")), "stdout={stdout}");
     assert!(stderr.contains("uses FARM_TARGET") && stderr.contains("FARM_GOAL"), "stderr={stderr}");
 
     // With a `[target]` section, FARM_TARGET clearly is the platform: no warning.

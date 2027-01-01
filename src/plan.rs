@@ -7,6 +7,8 @@
 //! Validates that there are no circular dependencies
 
 mod hints;
+mod hosts;
+mod order;
 mod shared;
 mod tree;
 
@@ -15,6 +17,7 @@ use std::sync::Arc;
 use petgraph::graph::DiGraph;
 use crate::vendor::parse::{CacheConfig, ProfileDecl, TargetDecl};
 pub use hints::no_input_hint;
+pub use hosts::{host_conflicts, HostConflict};
 pub use shared::SharedEffect;
 pub use crate::{env::CapturedEnv, stage::Stage, task::{Task as RuntimeTask, Exec}};
 
@@ -53,9 +56,10 @@ pub struct Plan {
     pub globals: HashMap<String, String>,
     pub variants: Vec<Variant>,
     pub stages: Vec<Stage>,
-    /// Goal name -> operation label mapping (for resolving goals to operations)
-    goals: HashMap<String, String>,
-    /// Operation label -> goal name mapping (for display)
+    /// Goal name -> operation labels mapping (for resolving goals to operations)
+    goals: HashMap<String, Vec<String>>,
+    /// Operation label -> goal name mapping (for display), for goals with
+    /// one operation
     goals_by_operation: HashMap<String, String>,
     /// Global cache configuration from `[cache]` section
     pub cache: Option<CacheConfig>,
@@ -102,8 +106,10 @@ impl Plan {
         
         // Store both mappings for goal resolution and display
         plan.goals = parsed.goals.clone();
-        for (goal_name, operation_label) in &parsed.goals {
-            plan.goals_by_operation.insert(operation_label.clone(), goal_name.clone());
+        for (goal_name, operations) in &parsed.goals {
+            if let [operation_label] = operations.as_slice() {
+                plan.goals_by_operation.insert(operation_label.clone(), goal_name.clone());
+            }
         }
         
         // Convert parsed operations to runtime stages
@@ -149,8 +155,8 @@ impl Plan {
         Ok(())
     }
 
-    /// The goals of the plan (`[goal]` section): goal name → operation label.
-    pub fn goals(&self) -> &HashMap<String, String> {
+    /// The goals of the plan (`[goal]` section): goal name → operation labels.
+    pub fn goals(&self) -> &HashMap<String, Vec<String>> {
         &self.goals
     }
 

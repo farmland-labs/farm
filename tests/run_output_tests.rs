@@ -84,7 +84,7 @@ fn goal_and_operation_are_told_apart() {
     let out = run_logged(&project(), "test", Some("farm=info"));
     let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success(), "{stderr}");
-    assert!(stderr.contains("goal=test operation=test_workspace"), "{stderr}");
+    assert!(stderr.contains("goal=test operations=test_workspace"), "{stderr}");
     assert!(!stderr.contains("stage="), "{stderr}");
     assert!(stdout.contains("Goal: test (operation test_workspace)"), "{stdout}");
     assert!(stdout.contains("✅ Run: completed: duration="), "{stdout}");
@@ -157,7 +157,7 @@ fn logs_are_found_by_goal_and_by_operation() {
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     let by_goal = log(&["test"]);
-    assert!(by_goal.starts_with("[farm] log goal=test operation=test_workspace "), "{by_goal}");
+    assert!(by_goal.starts_with("[farm] log goal=test operations=test_workspace "), "{by_goal}");
     assert_eq!(by_goal, log(&["test_workspace"]));
     assert_eq!(log(&["test", "--list"]).lines().count(), 2);
     assert_eq!(log(&["test", "--list"]), log(&["test_workspace", "--list"]));

@@ -167,7 +167,7 @@ mod tests {
         let plan = farm::vendor::parse::parse_plan(&template(false)).unwrap();
         let deploy = plan.operations.iter().find(|op| op.label == "deploy").expect("deploy");
         assert!(deploy.effect && deploy.probe.is_some(), "{deploy:?}");
-        assert_eq!(plan.goals.get("deploy").map(String::as_str), Some("deploy"));
+        assert_eq!(plan.goals["deploy"], ["deploy"]);
     }
 
     #[test]

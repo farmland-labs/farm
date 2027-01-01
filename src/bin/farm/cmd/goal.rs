@@ -10,18 +10,20 @@
 
 use std::collections::HashMap;
 
-/// The operation label to run for `name`, or why `name` cannot run.
+use farm::request::Request;
+
+/// What to run for `name`, or why `name` cannot run.
 ///
-/// `goals` maps goal names to operation labels; `is_operation` says whether
+/// `goals` maps goal names to their operation labels; `is_operation` says whether
 /// a label is an operation of the Farmfile.
 pub(crate) fn resolve(
-    goals: &HashMap<String, String>,
+    goals: &HashMap<String, Vec<String>>,
     is_operation: impl Fn(&str) -> bool,
     name: &str,
     goals_only: bool,
-) -> Result<String, String> {
-    if let Some(operation) = goals.get(name) {
-        return Ok(operation.clone());
+) -> Result<Request, String> {
+    if let Some(operations) = goals.get(name) {
+        return Ok(Request::Goal { name: name.to_string(), operations: operations.clone() });
     }
     if !is_operation(name) {
         return Err(format!("'{name}' is neither a goal nor an operation in the Farmfile"));
@@ -34,15 +36,15 @@ pub(crate) fn resolve(
     farm::errln!(
         "⚠️  '{name}' is not exported as a goal; running the operation directly. Add `{name}` to the [goal] section to make it part of the Farmfile's interface."
     );
-    Ok(name.to_string())
+    Ok(Request::Operation(name.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn goals() -> HashMap<String, String> {
-        HashMap::from([("build".to_string(), "build_all".to_string())])
+    fn goals() -> HashMap<String, Vec<String>> {
+        HashMap::from([("build".to_string(), vec!["build_all".to_string()])])
     }
 
     fn is_op(label: &str) -> bool {
@@ -51,13 +53,14 @@ mod tests {
 
     #[test]
     fn goals_resolve_to_their_operation() {
-        assert_eq!(resolve(&goals(), is_op, "build", true).unwrap(), "build_all");
-        assert_eq!(resolve(&goals(), is_op, "build", false).unwrap(), "build_all");
+        let build = Request::Goal { name: "build".into(), operations: vec!["build_all".into()] };
+        assert_eq!(resolve(&goals(), is_op, "build", true).unwrap(), build);
+        assert_eq!(resolve(&goals(), is_op, "build", false).unwrap(), build);
     }
 
     #[test]
     fn operations_run_only_without_goals_only() {
-        assert_eq!(resolve(&goals(), is_op, "compile", false).unwrap(), "compile");
+        assert_eq!(resolve(&goals(), is_op, "compile", false).unwrap(), Request::Operation("compile".into()));
         let err = resolve(&goals(), is_op, "compile", true).unwrap_err();
         assert!(err.contains("not a goal"), "{err}");
     }

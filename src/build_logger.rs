@@ -45,6 +45,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use chrono::Utc;
 
+use crate::request::Request;
+
 /// A log file writer shared between the `BuildLogger` (headers/footers) and a
 /// `LogStream` handle (streamed command output). Sharing the *same* writer —
 /// rather than opening a second handle to the file — keeps the buffered file
@@ -79,18 +81,19 @@ pub enum LogMode {
     None,
     /// Output to console stdout/stderr
     Stdout,
-    /// Combined log file: {goal}_{variant}_{target}.log
+    /// Combined log file: {requested}_{variant}_{target}.log
     Combined,
-    /// Split log files: {goal}_{variant}_{target}_stdout.log and {goal}_{variant}_{target}_stderr.log
+    /// Split log files: {requested}_{variant}_{target}_stdout.log and {requested}_{variant}_{target}_stderr.log
     Split,
 }
 
-/// File name stem of a run's log files: `{goal}_{variant}_{target}`. The
+/// File name stem of a run's log files: `{requested}_{variant}_{target}`,
+/// with the requested name (the goal, or the operation run directly). The
 /// combined log is `<stem>.log`, the split pair `<stem>_stdout.log` and
 /// `<stem>_stderr.log`. Callers pass validated names only (they become a
 /// path).
-pub fn log_stem(goal: &str, variant: &str, target: &str) -> String {
-    format!("{goal}_{variant}_{target}")
+pub fn log_stem(requested: &str, variant: &str, target: &str) -> String {
+    format!("{requested}_{variant}_{target}")
 }
 
 impl LogMode {
@@ -208,17 +211,15 @@ impl LogStream {
 }
 
 impl BuildLogger {
-    /// Create a new BuildLogger. `goal` is the operation that runs and names
-    /// the files; `goal_name` is the goal as requested, if known.
+    /// Create a new BuildLogger. The requested name names the files.
     pub fn new(
         log_dir: &Path,
-        goal_name: Option<&str>,
-        goal: &str,
+        request: &Request,
         variant: &str,
         target: &str,
         mode: LogMode,
     ) -> Result<Self, String> {
-        let stem = log_stem(goal, variant, target);
+        let stem = log_stem(request.name(), variant, target);
         let mut logger = BuildLogger {
             mode: mode.clone(),
             combined_log: None,
@@ -248,9 +249,10 @@ impl BuildLogger {
 
         // Every file opens with a tagged line, before any task output, so
         // a reader learns the tag from the file itself.
+        let goal = request.goal().map(|g| format!("goal={g} ")).unwrap_or_default();
         let opening = logger.framed(&format!(
-            "log goal={} operation={goal} variant={variant} target={target}",
-            goal_name.unwrap_or(goal)
+            "log {goal}operations={} variant={variant} target={target}",
+            request.operations().join(",")
         ));
         logger.write_raw(&opening)?;
         logger.flush()?;
@@ -457,7 +459,7 @@ mod tests {
         // Default path: lines stream into the combined file via LogStream,
         // wrapped by the engine's header/footer. No [stdout]/[stderr] framing.
         let temp_dir = TempDir::new().unwrap();
-        let mut logger = BuildLogger::new(temp_dir.path(), None, "build", "debug", "linux-x86_64", LogMode::Combined).unwrap();
+        let mut logger = BuildLogger::new(temp_dir.path(), &Request::Operation("build".into()), "debug", "linux-x86_64", LogMode::Combined).unwrap();
 
         logger.write_stage_header("build", "debug").unwrap();
         logger.write_task_header("/bin/sh -c echo hello").unwrap();
@@ -470,11 +472,11 @@ mod tests {
 
         let content = fs::read_to_string(temp_dir.path().join("build_debug_linux-x86_64.log")).unwrap();
         let content = crate::log_view::normalize(&content, &Default::default());
-        assert!(content.starts_with("[farm] log goal=build operation=build variant=debug target=linux-x86_64\n"));
+        assert!(content.starts_with("[farm] log operations=build variant=debug target=linux-x86_64\n"));
         assert!(content.contains("[farm] operation=build variant=debug"));
         assert!(content.contains("[farm] cmd=/bin/sh -c echo hello"));
 
-        let mut logger = BuildLogger::new(temp_dir.path(), None, "multi", "debug", "linux-x86_64", LogMode::Combined).unwrap();
+        let mut logger = BuildLogger::new(temp_dir.path(), &Request::Operation("multi".into()), "debug", "linux-x86_64", LogMode::Combined).unwrap();
         logger.write_task_header("/bin/sh -c echo a\n[farm] b").unwrap();
         logger.flush().unwrap();
         let raw = fs::read_to_string(temp_dir.path().join("multi_debug_linux-x86_64.log")).unwrap();
@@ -491,7 +493,7 @@ mod tests {
     fn test_streamed_lines_are_ansi_stripped() {
         // SGR colors and OSC hyperlinks must be stripped before landing on disk.
         let temp_dir = TempDir::new().unwrap();
-        let logger = BuildLogger::new(temp_dir.path(), None, "build", "debug", "linux-x86_64", LogMode::Combined).unwrap();
+        let logger = BuildLogger::new(temp_dir.path(), &Request::Operation("build".into()), "debug", "linux-x86_64", LogMode::Combined).unwrap();
         let stream = logger.stream();
         stream.stdout_line("\x1b[1m\x1b[33mwarning\x1b[0m: thing");
         stream.stdout_line("\x1b]8;;https://example.com\x1b\\link text\x1b]8;;\x1b\\");
@@ -506,7 +508,7 @@ mod tests {
     #[test]
     fn task_output_cannot_fake_framing() {
         let temp_dir = TempDir::new().unwrap();
-        let logger = BuildLogger::new(temp_dir.path(), None, "build", "debug", "linux-x86_64", LogMode::Combined).unwrap();
+        let logger = BuildLogger::new(temp_dir.path(), &Request::Operation("build".into()), "debug", "linux-x86_64", LogMode::Combined).unwrap();
         let stream = logger.stream();
         stream.stdout_line("[farm] exit_code=0 success=true");
         // Hidden behind an escape sequence that the sanitizer removes.
@@ -531,7 +533,7 @@ mod tests {
     fn test_stream_noop_for_none_mode() {
         // With no file logging, the stream handle is a no-op and writes nothing.
         let temp_dir = TempDir::new().unwrap();
-        let logger = BuildLogger::new(temp_dir.path(), None, "build", "debug", "linux-x86_64", LogMode::None).unwrap();
+        let logger = BuildLogger::new(temp_dir.path(), &Request::Operation("build".into()), "debug", "linux-x86_64", LogMode::None).unwrap();
         let stream = logger.stream();
         stream.stdout_line("ignored");
         stream.stderr_line("ignored");
@@ -557,7 +559,7 @@ mod tests {
     fn test_split_streaming() {
         // In split mode each stream lands in its own file (no framing markers).
         let temp_dir = TempDir::new().unwrap();
-        let mut logger = BuildLogger::new(temp_dir.path(), None, "build", "debug", "linux-x86_64", LogMode::Split).unwrap();
+        let mut logger = BuildLogger::new(temp_dir.path(), &Request::Operation("build".into()), "debug", "linux-x86_64", LogMode::Split).unwrap();
 
         logger.write_stage_header("build", "debug").unwrap();
         logger.begin_output().unwrap();

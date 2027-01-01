@@ -32,16 +32,16 @@ pub(crate) fn handle_analyze_run(
     // Find the goal operation, as in a normal run: a `[goal]` entry maps
     // the goal to its operation; an operation label runs with a warning,
     // unless --goals-only.
-    let label = crate::cmd::goal::resolve(
+    let request = crate::cmd::goal::resolve(
         &plan.goals,
         |label| plan.operations.iter().any(|op| op.label == label),
         goal,
         args.goals_only,
     )?;
-    let operation = plan.operations
+    let operations: Vec<_> = plan.operations
         .iter()
-        .find(|op| op.label == label)
-        .ok_or(format!("Goal '{}' not found in Farmfile", goal))?;
+        .filter(|op| request.operations().contains(&op.label))
+        .collect();
     
     // Determine what patterns to track
     let patterns: Vec<String> = if track_workspace {
@@ -58,7 +58,7 @@ pub(crate) fn handle_analyze_run(
         // Track declared output from dependencies
         let mut patterns = track_paths.clone();
         
-        for dep_label in &operation.depends {
+        for dep_label in operations.iter().flat_map(|op| &op.depends) {
             if let Some(dep) = plan.operations.iter().find(|op| op.label == *dep_label) {
                 patterns.extend(dep.outputs.clone());
             }
@@ -307,7 +307,13 @@ pub(crate) fn handle_analyze_run(
     }
     
     // Check coverage against input declaration
-    let uncovered = check_diff_coverage(&diff, &operation.inputs, &workspace);
+    // Uncovered is what no operation of the goal declares. Checked one by
+    // one: an `!` exclude only counts for its own operation.
+    let uncovered = operations
+        .iter()
+        .map(|op| check_diff_coverage(&diff, &op.inputs, &workspace))
+        .reduce(|a, b| a.into_iter().filter(|path| b.contains(path)).collect())
+        .unwrap_or_default();
     
     if !uncovered.is_empty() {
         println!();

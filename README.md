@@ -125,7 +125,8 @@ Makefile or `package.json`, write operations that call it
 ### Farmfile Format
 
 A Farmfile starts with `version: 1` (`version: 2` when it declares
-[profiles](#profiles)) and is composed of sections. Operations
+[profiles](#profiles), `version: 3` when a goal
+[lists several operations](#goals)) and is composed of sections. Operations
 (`[.<name>]`, long form `[operation.<name>]`) declare the work and its
 dependencies; the other sections are optional.
 
@@ -188,7 +189,7 @@ Section reference:
 | `[variant]` | Build variants selectable via `--variant` |
 | `[target]` | Target platforms and the hosts that can cross-build them (see [Targets and hosts](#targets)) |
 | `[env]` | Env vars set for all operations (see [`[env]` Section](#env-section)) |
-| `[goal]` | The public interface: goal names → operation labels; a bare name exports the operation of the same name. Build agents (`--goals-only`) can run goals only; other operations are internal |
+| `[goal]` | The public interface: goal names → one or more operation labels (see [Goals](#goals)); a bare name exports the operation of the same name. Build agents (`--goals-only`) can run goals only; other operations are internal |
 | `[cache]` | Global cache config (see [`[cache]` Configuration Section](#cache-configuration-section)) |
 | `[profile.<name>]` | Settings and secrets effects run with: `branches:`, `env:`, `secret:` (see [Profiles](#profiles); needs `version: 2`) |
 | `[.<name>]` / `[operation.<name>]` | An operation: `work:`, `after:`, `help:`, `input:`, `output:`, `env:`, `variant:`, `requires_host:` (see [Operations](#operations)) |
@@ -240,6 +241,44 @@ farm log
 # List the logs currently saved
 farm log -l
 ```
+
+### <a id="goals"></a>Goals
+
+`[goal]` names what a Farmfile can do. A goal points to an operation, or with
+`version: 3` to several:
+
+```ini
+version: 3
+
+[goal]
+build:  build_app
+deploy: deploy_linux, deploy_windows
+lint
+
+[effect.deploy_linux]
+after: build_app
+work: ./deploy.sh linux
+
+[effect.deploy_windows]
+after: build_app, sign
+work: ./deploy.sh windows
+```
+
+- **Order.** The operations run in the order listed, each after what it
+  requires (`after:`). Here: `build_app`, `deploy_linux`, `sign`,
+  `deploy_windows`. Anything needed twice runs once. If an operation requires
+  a later one in the list, `after:` wins; `farm plan` shows the resulting order.
+- **The list is not a dependency.** `farm run deploy_windows` does not run
+  `deploy_linux`. Use `after:` when one operation needs another.
+- **Failure.** The run stops at the first operation that fails.
+- **`--only`** runs every listed operation, in order, without what they require.
+- **Entries are operations**, never other goals, comma-separated on one line.
+  Unknown operations, an operation listed twice and a goal declared twice are
+  errors.
+- **One machine.** A goal runs on one host. If its operations have
+  `requires_host:` patterns that exclude each other, no machine can run it:
+  `farm plan` and `farm run` warn, and `--strict` makes it an error. Put such
+  work in separate goals.
 
 ### <a id="operations"></a>Operations
 
@@ -541,7 +580,7 @@ counts them in `unrecognised` (without their text).
 Still hard errors: a missing or unsupported `version:`, a **known** field with
 an invalid value (`after: @@bad`, an empty `work:` block), and semantic errors
 (dependency cycles, unknown `after:` operations, duplicate operations, goals
-pointing to unknown operations).
+pointing to unknown operations or declared twice).
 
 ### Structure output for tools
 
@@ -549,7 +588,7 @@ pointing to unknown operations).
 Farmfile declares, for tools that schedule goals:
 
 ```json
-{"schema":4,"farmfile_hash":"sha256:…","variants":["debug","release"],"targets":[{"name":"linux-x86_64","hosts":[]},{"name":"windows-x86_64","hosts":["linux-x86_64"]}],"goals":[{"name":"build","requires_host":[],"effects":[]},{"name":"deploy","requires_host":["macos-*"],"effects":["deploy"]}],"effects":[{"name":"deploy","probe":true}],"profiles":["default","production"],"unrecognised":0}
+{"schema":5,"farmfile_hash":"sha256:…","variants":["debug","release"],"targets":[{"name":"linux-x86_64","hosts":[]},{"name":"windows-x86_64","hosts":["linux-x86_64"]}],"goals":[{"name":"build","requires_host":[],"effects":[]},{"name":"deploy","requires_host":["macos-*"],"effects":["deploy"]}],"effects":[{"name":"deploy","probe":true}],"profiles":["default","production"],"unrecognised":0}
 ```
 
 - Names only: other operations, dependencies, `help:` texts, commands,
@@ -654,10 +693,13 @@ run, or set explicitly with `--build-id` / `FARM_BUILD_ID`:
 ```
 .farm/run/<build-id>/
 ├── log/
-│   └── <goal>_<variant>_<target>.log   # streamed build log (combined, default)
+│   └── <name>_<variant>_<target>.log   # streamed build log (combined, default)
 ├── manifest.json                # build metadata (git commit, timing, stages)
 └── work.json                    # used by `farm replay`
 ```
+
+`<name>` is what you asked for: the goal, or the operation when you ran one
+directly. The two are recorded separately, also when they share a name.
 
 Output is **streamed into the log file line-by-line** as it arrives, so a build
 in progress can be followed live. The on-disk log is plain text (ANSI colors
@@ -758,7 +800,7 @@ During a run, farm also **sets** these for each operation's command
 
 | Variable | Example |
 |----------|---------|
-| `FARM_GOAL` | `build` |
+| `FARM_GOAL` | `build` (the goal; not set when an operation is run directly) |
 | `FARM_VARIANT` | `release` |
 | `FARM_TARGET` | `linux-x86_64-musl` |
 | `FARM_TARGET_OS` / `FARM_TARGET_ARCH` / `FARM_TARGET_ABI` | `linux` / `x86_64` / `musl` (empty if none) |
@@ -790,15 +832,15 @@ for input gets EOF and fails fast rather than hanging.
 | `--silent` | Suppress real-time task output |
 | `--log-output` | `file` (default), `file-split`, `stdout`, or `none` |
 | `--split-streams` | Keep stdout/stderr separate (may reorder output) |
-| `-1, --only` | Run only the goal, skip dependencies |
+| `-1, --only` | Run only the goal's operations, skip their dependencies |
 | `-n, --no-cache` | Bypass cache, always re-execute |
 | `--clear-cache` | Delete the current context's (branch's) cache before the run; the run fills it again. Effect records stay |
 | `--verbose` | Enable debug-level logging |
-| `--strict` | Fail on unrecognised Farmfile content instead of warning (see [Compatibility](#farmfile-compatibility)) |
+| `--strict` | Fail instead of warning on unrecognised Farmfile content (see [Compatibility](#farmfile-compatibility)) and on goals no machine can run (see [Goals](#goals)) |
 | `--no-effects` | Refuse every [effect](#effects) in the run (env: `FARM_NO_EFFECTS`) |
 | `--profile` | [Profile](#profiles) for effects; overrides the Farmfile's branch mapping |
 | `-V, --version` | Print version (rustc-style) |
-| `--only, -1` | Run only the goal, skip dependencies |
+| `--only, -1` | Run only the goal's operations, skip their dependencies |
 | `--no-cache, -n` | Bypass cache, always re-execute |
 | `--clear-cache` | Delete this branch's cache before the run (effect records stay) |
 

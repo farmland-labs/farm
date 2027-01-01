@@ -25,7 +25,7 @@ mod lenient;
 
 use operation::operation_section;
 use variant::variant_section;
-use goal::goal_section;
+use goal::{goal_section, is_label, GoalLine};
 use cache::cache_section;
 use env::env_section;
 use target::target_section;
@@ -77,7 +77,9 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
     
     // Version 2 adds `[profile.…]` (farm ADR 0003). A farm without profiles
     // refuses version 2 instead of skipping them and deploying without one.
-    if version != 1 && version != 2 {
+    // Version 3 adds goals with several operations (farm ADR 0004), for the
+    // same reason: an older farm would skip the line.
+    if !(1..=3).contains(&version) {
         return Err(ParseError::invalid_version(input, input, Some(version.to_string())));
     }
 
@@ -87,6 +89,9 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
     // Accumulator for plugin comments that precede operations
     let mut pending_plugin_metadata: std::collections::HashMap<String, std::collections::HashMap<String, String>> = 
         std::collections::HashMap::new();
+
+    // Goals, checked once all operations are known
+    let mut goal_lines: Vec<GoalLine> = Vec::new();
 
     // Content skipped for compatibility, reported as warnings
     let mut skipped: Vec<lenient::Skipped> = Vec::new();
@@ -177,7 +182,7 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
             // variant don't consume plugin metadata, so keep it for the next operation
         } else if let Ok((new_input, (goals, goal_skipped))) = goal_section(remaining) {
             debug!("Parsed goal section: {:?}", goals);
-            plan.goals.extend(goals);
+            goal_lines.extend(goals);
             skipped.extend(goal_skipped);
             remaining = new_input;
             made_progress = true;
@@ -279,28 +284,50 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
             }
         })?;
     
+    add_goals(input, &goal_lines, &mut plan)?;
+    
+    Ok(plan)
+}
+
+/// Checks the `[goal]` lines and adds them to `plan` (farm ADR 0004 §1).
+fn add_goals(input: &str, lines: &[GoalLine], plan: &mut Plan) -> Result<(), ParseError> {
     // Validate that all goal targets reference existing operations
     let operation_labels: std::collections::HashSet<&str> = plan.operations
         .iter()
         .map(|op| op.label.as_str())
         .collect();
     
-    for (goal_name, target_operation) in &plan.goals {
-        if !operation_labels.contains(target_operation.as_str()) {
-            return Err(ParseError::generic(
-                input,
-                input,
-                format!(
+    for GoalLine { name, operations, at } in lines {
+        let error = |message: String| Err(ParseError::generic(input, at, message));
+        if operations.len() > 1 && plan.version < 3 {
+            return error(format!("Goal '{name}' lists several operations, which needs 'version: 3' at the top of the Farmfile"));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for operation in operations {
+            if operation.is_empty() {
+                return error(format!("Goal '{name}' has an empty entry: separate operations with one comma"));
+            }
+            if !is_label(operation) {
+                return error(format!("Goal '{name}' has an invalid entry '{operation}': expected an operation name ([A-Za-z0-9_-])"));
+            }
+            if !operation_labels.contains(operation) {
+                return error(format!(
                     "Goal '{}' references unknown operation '{}'. Available operations: {}",
-                    goal_name,
-                    target_operation,
+                    name,
+                    operation,
                     operation_labels.iter().cloned().collect::<Vec<_>>().join(", ")
-                )
-            ));
+                ));
+            }
+            if !seen.insert(operation) {
+                return error(format!("Goal '{name}' lists operation '{operation}' twice"));
+            }
+        }
+        let operations = operations.iter().map(|o| o.to_string()).collect();
+        if plan.goals.insert(name.to_string(), operations).is_some() {
+            return error(format!("Duplicate goal '{name}'"));
         }
     }
-    
-    Ok(plan)
+    Ok(())
 }
 
 /// The section a section parser found, `None` when `result` is not that
@@ -367,7 +394,7 @@ mod tests {
         let err = parse_plan("version: 1\n\n[profile.default]\n").unwrap_err();
         assert!(err.to_string().contains("needs 'version: 2'"), "{err}");
         assert!(parse_plan("version: 2\n\n[.b]\nwork: make\n").is_ok(), "version 2 without profiles");
-        assert!(parse_plan("version: 3\n").is_err());
+        assert!(parse_plan("version: 4\n").is_err());
     }
 
     #[test]
@@ -521,13 +548,13 @@ work: make deploy
 
     #[test]
     fn test_parse_invalid_version() {
-        let input = "version: 3\n";
+        let input = "version: 4\n";
         let result = parse_plan(input);
         
         assert!(result.is_err());
         let error = result.unwrap_err();
         let error_string = format!("{}", error);
-        assert!(error_string.contains("Invalid version '3'"));
+        assert!(error_string.contains("Invalid version '4'"));
     }
 
     #[test]
@@ -814,8 +841,8 @@ work: cargo test
         let plan = parse_plan(input).unwrap();
         
         assert_eq!(plan.goals.len(), 2);
-        assert_eq!(plan.goals.get("build"), Some(&"build_project".to_string()));
-        assert_eq!(plan.goals.get("test"), Some(&"run_tests".to_string()));
+        assert_eq!(plan.goals["build"], ["build_project"]);
+        assert_eq!(plan.goals["test"], ["run_tests"]);
         assert_eq!(plan.operations.len(), 2);
     }
 
@@ -839,6 +866,31 @@ work: cargo build
     }
 
     #[test]
+    fn test_goal_lists() {
+        const OPS: &str = "\n[.a]\nwork: x\n[.b]\nwork: x\n";
+        let plan = parse_plan(&format!("version: 3\n[goal]\nall: b, a\na\n{OPS}")).unwrap();
+        assert_eq!(plan.goals["all"], ["b", "a"], "in the order listed");
+        assert_eq!(plan.goals["a"], ["a"]);
+
+        // (version, goal lines, message, line)
+        for (version, goals, expected, line) in [
+            (2, "all: a, b", "needs 'version: 3'", 3),
+            (3, "all: a,, b", "empty entry", 3),
+            (3, "all: a,", "empty entry", 3),
+            (3, "all: a, b c", "invalid entry 'b c'", 3),
+            (3, "a\nall: a, nope", "unknown operation 'nope'", 4),
+            (3, "all: a, b, a", "lists operation 'a' twice", 3),
+            (3, "all: a\nb\nall: b", "Duplicate goal 'all'", 5),
+            (1, "all: a\nall: b", "Duplicate goal 'all'", 4),
+            (3, "all: a\n[goal]\nall: b", "Duplicate goal 'all'", 5),
+        ] {
+            let err = parse_plan(&format!("version: {version}\n[goal]\n{goals}\n{OPS}")).unwrap_err().to_string();
+            assert!(err.contains(expected), "{goals}: {err}");
+            assert!(err.contains(&format!("line {line}")), "{goals}: {err}");
+        }
+    }
+
+    #[test]
     fn test_parse_goal_section_order_independent() {
         // Goals can appear before or after operations
         let input = r#"version: 1
@@ -852,7 +904,7 @@ build: build_project
         let plan = parse_plan(input).unwrap();
         
         assert_eq!(plan.goals.len(), 1);
-        assert_eq!(plan.goals.get("build"), Some(&"build_project".to_string()));
+        assert_eq!(plan.goals["build"], ["build_project"]);
     }
 
     #[test]
@@ -1013,7 +1065,7 @@ work: make
 
     #[test]
     fn test_lenient_unsupported_version_is_still_error() {
-        assert!(parse_plan("version: 3\n[.build]\nwork: make\n").is_err());
+        assert!(parse_plan("version: 4\n[.build]\nwork: make\n").is_err());
     }
 
     #[test]

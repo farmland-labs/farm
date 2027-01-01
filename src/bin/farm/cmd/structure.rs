@@ -39,7 +39,7 @@ use sha2::{Digest, Sha256};
 /// Version of the output format. Bump it whenever the output for the same
 /// Farmfile can change (new fields, different parsing), so consumers that
 /// cache structures by Farmfile hash know to parse again.
-pub(crate) const SCHEMA: u32 = 4;
+pub(crate) const SCHEMA: u32 = 5;
 
 /// Largest Farmfile accepted for structure output.
 pub(crate) const MAX_FARMFILE_BYTES: u64 = 256 * 1024;
@@ -192,11 +192,11 @@ pub(crate) fn structure(bytes: &[u8], plan: &ParsedPlan) -> Result<Structure, St
     })
 }
 
-/// `operation` and everything it depends on.
-fn closure<'a>(plan: &'a ParsedPlan, operation: &str) -> Vec<&'a Operation> {
+/// `operations` and everything they depend on.
+fn closure<'a>(plan: &'a ParsedPlan, operations: &'a [String]) -> Vec<&'a Operation> {
     let mut ops = Vec::new();
     let mut seen = HashSet::new();
-    let mut todo = vec![operation];
+    let mut todo: Vec<&str> = operations.iter().map(String::as_str).collect();
     while let Some(label) = todo.pop() {
         if !seen.insert(label) {
             continue;
@@ -297,7 +297,7 @@ mod tests {
             Goal { name: "universal".into(), requires_host: vec!["*-aarch64".into(), "macos-*".into()], effects: vec![] },
         ]);
         let json = serde_json::to_string(&s).unwrap();
-        assert!(json.contains(r#""schema":4"#) && !json.contains("sign") && !json.contains("lipo\""), "{json}");
+        assert!(json.contains(r#""schema":5"#) && !json.contains("sign") && !json.contains("lipo\""), "{json}");
     }
 
     /// Schema 3: the effects each goal runs, and whether they have a probe;
@@ -323,6 +323,21 @@ mod tests {
         for leaked in ["unused", "deployed-version", "smoke", "deploy.sh"] {
             assert!(!json.contains(leaked), "{leaked} in {json}");
         }
+    }
+
+    /// Schema 5: a goal with several operations covers all of them.
+    #[test]
+    fn goal_lists_cover_every_operation() {
+        let content = "version: 3\n\n[goal]\ndeploy: a, b\n\n\
+            [effect.a]\nrequires_host: linux-*\nwork: x\n\n\
+            [.pre]\nrequires_host: *-aarch64\nwork: x\n\n\
+            [effect.b]\nafter: pre\nwork: x\n";
+        let s = structure(content.as_bytes(), &parse(content)).unwrap();
+        assert_eq!(s.goals, vec![Goal {
+            name: "deploy".into(),
+            requires_host: vec!["*-aarch64".into(), "linux-*".into()],
+            effects: vec!["a".into(), "b".into()],
+        }]);
     }
 
     #[test]

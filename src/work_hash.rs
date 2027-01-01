@@ -79,6 +79,17 @@ pub fn compute_work_hash(stage: &Stage) -> String {
     full_hex[..6].to_string()
 }
 
+/// The work hash of a run's requested operations, from their own hashes in
+/// the order listed: the hash itself for one operation, a hash over all of
+/// them for several. Empty when one is missing (it never got to run).
+pub fn combine_work_hashes(hashes: &[&str]) -> String {
+    match hashes {
+        [one] => one.to_string(),
+        many if many.is_empty() || many.contains(&"") => String::new(),
+        many => blake3::hash(many.join(",").as_bytes()).to_hex()[..6].to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,6 +98,16 @@ mod tests {
 
     fn stage(label: &str) -> Stage {
         Stage::new(label.to_string())
+    }
+
+    #[test]
+    fn combined_hash_of_one_is_that_hash() {
+        assert_eq!(combine_work_hashes(&["abc123"]), "abc123");
+        let two = combine_work_hashes(&["abc123", "def456"]);
+        assert_eq!(two.len(), 6);
+        assert_ne!(two, combine_work_hashes(&["def456", "abc123"]), "order counts");
+        assert_eq!(combine_work_hashes(&["abc123", ""]), "");
+        assert_eq!(combine_work_hashes(&[]), "");
     }
 
     #[test]
