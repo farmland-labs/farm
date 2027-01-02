@@ -211,7 +211,7 @@ pub struct Plan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub targets: Option<Vec<TargetDecl>>,
 
-    /// The Farmfile's `version:` (1 or 2).
+    /// The Farmfile's `version:` (1 to 3).
     #[serde(default = "default_version")]
     pub version: u32,
 

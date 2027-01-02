@@ -6,7 +6,7 @@
 // only obscure the parser API for a marginal size win.
 #![allow(clippy::result_large_err)]
 
-use crate::vendor::log::debug;
+use crate::vendor::log::{debug, trace};
 use nom::character::complete::line_ending;
 use nom::Parser;
 use nom::error::Error;
@@ -22,6 +22,7 @@ mod target;
 mod profile;
 mod error;
 mod lenient;
+mod values;
 
 use operation::operation_section;
 use variant::variant_section;
@@ -47,6 +48,8 @@ pub use profile::{branch_matches, same_variable};
 /// field with an invalid value, or semantic errors (cycles, unknown
 /// dependencies, duplicates, ...). Callers wanting a clean file treat
 /// non-empty warnings as an error (`farm --strict`).
+///
+/// Logs one line per section at debug level, and the parsed values at trace.
 pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
     let mut remaining = input;
     
@@ -85,6 +88,7 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
 
     let mut plan = Plan::new();
     plan.version = version;
+    debug!(version = version, "Farmfile");
     
     // Accumulator for plugin comments that precede operations
     let mut pending_plugin_metadata: std::collections::HashMap<String, std::collections::HashMap<String, String>> = 
@@ -109,12 +113,11 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
         
         // Try to parse plugin comment lines (these are decorators for the next operation)
         while let Ok((new_input, (plugin_name, key, value))) = plugin_comment_line(remaining) {
-            debug!("Parsed plugin comment: plugin={}, key={}, value={}", plugin_name, key, value);
+            trace!(plugin = plugin_name, key = key, value = value, "Plugin comment");
             pending_plugin_metadata
                 .entry(plugin_name)
                 .or_default()
                 .insert(key, value);
-            debug!("pending_plugin_metadata now: {:?}", pending_plugin_metadata);
             remaining = new_input;
             made_progress = true;
         }
@@ -135,7 +138,8 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
         if let Some(section) = target_section(remaining) {
             let (new_input, targets) = section
                 .map_err(|e| ParseError::generic(input, e.at, e.message))?;
-            debug!("Parsed target section: {:?}", targets);
+            debug!(count = targets.len(), "[target]");
+            targets.iter().for_each(values::target);
             let declared = plan.targets.get_or_insert_with(Vec::new);
             for target in targets {
                 if declared.iter().any(|t| t.name == target.name) {
@@ -152,7 +156,8 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
             // The [target] section doesn't consume plugin metadata
         } else if let Some((new_input, (profile, profile_skipped))) = section_or_error(input, profile_section(remaining))? {
             validate_profile(&profile).map_err(|e| ParseError::generic(input, remaining, e))?;
-            debug!("Parsed profile section: {:?}", profile.name);
+            debug!(name = profile.name, "[profile]");
+            values::profile(&profile);
             if version < 2 {
                 return Err(ParseError::generic(
                     input,
@@ -173,7 +178,8 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
             made_progress = true;
             // Profiles don't consume plugin metadata
         } else if let Ok((new_input, (variant, variant_skipped))) = variant_section(remaining) {
-            debug!("Parsed variant section: {:?}", variant);
+            debug!(count = variant.len(), "[variant]");
+            trace!(names = values::list(&variant), "Variants");
             plan.add_variants(variant)
                 .map_err(|e| ParseError::generic(input, remaining, e))?;
             skipped.extend(variant_skipped);
@@ -181,21 +187,24 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
             made_progress = true;
             // variant don't consume plugin metadata, so keep it for the next operation
         } else if let Ok((new_input, (goals, goal_skipped))) = goal_section(remaining) {
-            debug!("Parsed goal section: {:?}", goals);
+            debug!(count = goals.len(), "[goal]");
+            goals.iter().for_each(values::goal);
             goal_lines.extend(goals);
             skipped.extend(goal_skipped);
             remaining = new_input;
             made_progress = true;
             // Goals don't consume plugin metadata, so keep it for the next operation
         } else if let Ok((new_input, (cache_config, cache_skipped))) = cache_section(remaining) {
-            debug!("Parsed cache section: {:?}", cache_config);
+            debug!("[cache]");
+            values::cache(&cache_config);
             plan.cache = Some(cache_config);
             skipped.extend(cache_skipped);
             remaining = new_input;
             made_progress = true;
             // Cache doesn't consume plugin metadata
         } else if let Ok((new_input, (env_vars, env_skipped))) = env_section(remaining) {
-            debug!("Parsed env section: {:?}", env_vars);
+            debug!(count = env_vars.len(), "[env]");
+            trace!(values = values::pairs(&env_vars), "Env");
             plan.globals.extend(env_vars);
             skipped.extend(env_skipped);
             remaining = new_input;
@@ -204,19 +213,20 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
         } else {
             match operation_section(remaining) {
                 Ok((new_input, (mut operation, operation_skipped))) => {
-                    debug!("Parsed operation section: {:?}", operation.label);
-                    debug!("pending_plugin_metadata before transfer: {:?}", pending_plugin_metadata);
-
                     // Apply accumulated plugin metadata to this operation
                     for (plugin_name, metadata) in pending_plugin_metadata.drain() {
-                        debug!("Transferring metadata for plugin '{}': {:?}", plugin_name, metadata);
                         operation.plugin_metadata
                             .entry(plugin_name)
                             .or_default()
                             .extend(metadata);
                     }
 
-                    debug!("Operation '{}' final plugin_metadata: {:?}", operation.label, operation.plugin_metadata);
+                    if operation.effect {
+                        debug!(name = operation.label, "[effect]");
+                    } else {
+                        debug!(name = operation.label, "[operation]");
+                    }
+                    values::operation(&operation);
 
                     plan.add_operation(operation)
                         .map_err(|e| ParseError::generic(input, remaining, e))?;
@@ -266,7 +276,7 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
         .map(|(s, line)| ParseWarning { line, message: s.message })
         .collect();
     for warning in &plan.warnings {
-        debug!("Farmfile warning: {}", warning);
+        debug!(line = warning.line, reason = warning.message, "Skipped");
     }
     
     // Build the dependency graph
@@ -286,6 +296,12 @@ pub fn parse_plan(input: &str) -> Result<Plan, ParseError> {
     
     add_goals(input, &goal_lines, &mut plan)?;
     
+    debug!(
+        operations = plan.operations.len(),
+        goals = plan.goals.len(),
+        warnings = plan.warnings.len(),
+        "Farmfile parsed"
+    );
     Ok(plan)
 }
 

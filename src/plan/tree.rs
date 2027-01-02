@@ -28,7 +28,7 @@ use colored::*;
 use super::Plan;
 
 /// Explains the flags, printed above the tree.
-const LEGEND: &str = "flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), e effect (ep = with probe), * expanded above\n";
+const LEGEND: &str = "   flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), e effect (ep = with probe), * expanded above\n";
 
 /// One printed line, before alignment.
 struct Row {
@@ -250,8 +250,7 @@ mod tests {
             ],
             &[("audit", "audit"), ("all", "build-all"), ("windows", "build-windows"), ("linux", "build-linux")],
         );
-        let expected = "\
-flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), e effect (ep = with probe), * expanded above
+        let expected = "   flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), e effect (ep = with probe), * expanded above
 
 all        -> build-all      # Everything
 ├─ audit                     # Check deps
@@ -275,8 +274,7 @@ clean i-
             ],
             &[("deploy", "windows, linux"), ("lin", "linux")],
         );
-        let expected = "\
-flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), e effect (ep = with probe), * expanded above
+        let expected = "   flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), e effect (ep = with probe), * expanded above
 
 deploy
 ├─ windows
@@ -300,8 +298,7 @@ lint
             ],
             &[],
         );
-        let expected = "\
-flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), e effect (ep = with probe), * expanded above
+        let expected = "   flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), e effect (ep = with probe), * expanded above
 
 deploy
 ├─ package
@@ -319,8 +316,7 @@ deploy
         build.add_task(crate::task::Exec::from(vec!["sh", "-c", "cargo build\n&& cargo doc"]));
         let plan = plan(vec![build, stage("test", &["build"], None)], &[]);
         let out = plan.render_tree(true, false);
-        let expected = "\
-flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), e effect (ep = with probe), * expanded above
+        let expected = "   flags: i input, o output (io = cached, i- = runs when inputs change, otherwise always runs), e effect (ep = with probe), * expanded above
 
 test
 └─ build  # Build
