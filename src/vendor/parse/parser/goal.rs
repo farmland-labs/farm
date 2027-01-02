@@ -5,6 +5,8 @@
 //! Goals define user-facing entry points that map to internal operations.
 //! They decouple the public API from the internal dependency graph.
 
+use std::fmt;
+
 use super::lenient::{self, Skipped};
 use nom::{
     IResult,
@@ -20,15 +22,22 @@ use nom::{
 /// One line of the `[goal]` section, not checked yet: the entries of a list
 /// may be empty or invalid (`a,,b`). [`super::parse_plan`] reports those
 /// with their line, see farm ADR 0004 §1.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct GoalLine<'a> {
     /// The goal's name.
     pub name: &'a str,
     /// What follows the colon, split at commas and trimmed; the name itself
     /// for a bare name.
     pub operations: Vec<&'a str>,
-    /// Where the line starts in the input.
+    /// The input from this line to its end, to find the line number.
     pub at: &'a str,
+}
+
+/// `name: operation, operation`, without `at`: that is the rest of the file.
+impl fmt::Debug for GoalLine<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.name, self.operations.join(", "))
+    }
 }
 
 /// Valid characters of goal names and operation labels.
@@ -155,6 +164,7 @@ mod tests {
         assert_eq!(ops(&goals, "bad"), ["a", "", "b", ""], "kept for the error message");
         assert_eq!(ops(&goals, "lint"), ["lint"]);
         assert!(goals[1].at.starts_with("bad: a"));
+        assert_eq!(format!("{:?}", goals[0]), "deploy: linux, windows, mac", "not the rest of the input");
     }
 
     #[test]
